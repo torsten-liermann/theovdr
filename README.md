@@ -73,7 +73,7 @@ Alternativ im frischen Debian-12-Container mit [`Dockerfile.build`](Dockerfile.b
 TheoVDR steht auf den Schultern jahrzehntelanger Arbeit der VDR- und ReelBox-Gemeinschaft:
 
 - **[VDR (Video Disk Recorder)](https://www.tvdr.de/)** – Klaus Schmidinger (Kernprogramm, hier Version 2.8.4)
-- **[vdr-plugin-reelbox](https://github.com/vdr-projects/vdr-plugin-reelbox)** & **[ReelBoxNG](https://github.com/pbiering/ReelBoxNG)** (Peter Bieringer / `pbiering`) – HD-Ausgabe-Plugin, `hdshm3`/`bspshm`-Header sowie Hardware- und Skript-Referenzen
+- **[vdr-plugin-reelbox](https://github.com/pbiering/vdr-plugin-reelbox)** & **[ReelBoxNG](https://github.com/pbiering/ReelBoxNG)** (Peter Bieringer / `pbiering`) – HD-Ausgabe-Plugin, `hdshm3`/`bspshm`-Header sowie Hardware- und Skript-Referenzen
 - **[vdr-plugin-mcli](https://github.com/vdr-projects/vdr-plugin-mcli)** & **[libnetceiver](http://www.baycom.de/hardware/netceiver/)** – BayCom / Reel Multimedia / VDR-Community (NetCeiver-Empfang)
 - **[tvguide](https://gitlab.com/kamel5/tvguide)** – Louis Braun / kamel5 / VDR-Community (EPG-Programm-Matrix, Basis 1.3.14)
 - **[epgsearch](https://github.com/vdr-projects/vdr-plugin-epgsearch)** – Christian Wieninger (Suchtimer und Konfliktprüfung, 2.4.7)

@@ -1,6 +1,6 @@
 # Verzeichnis-Pruefsummen (SHA-256) aller unveraenderten Drittquellen unter src/
 1643f4d7d914a1d6f7dabd88d747c1f85ee818273bb3f2e7e371a15ff8a7b07c  vdr/src  # 314 Dateien | VDR 2.8.4 (Klaus Schmidinger, https://www.tvdr.de/)
-0beda2d616bbbf2a32db7fbd6c41b7262420065aa630e8db1ae51430f7eb3137  plugins/reelbox/src  # 158 Dateien | vdr-plugin-reelbox (https://github.com/vdr-projects/vdr-plugin-reelbox)
+0beda2d616bbbf2a32db7fbd6c41b7262420065aa630e8db1ae51430f7eb3137  plugins/reelbox/src  # 158 Dateien | vdr-plugin-reelbox (https://github.com/pbiering/vdr-plugin-reelbox)
 d14bcb703d0409e9e6712fea8186d8bfff97abb2bd6c73a93da3790c96ad61f7  ehd/upstream  # 30 Dateien | ReelBoxNG hdshm3/bspshm Header (pbiering, https://github.com/pbiering/ReelBoxNG)
 9dfd899916b4f7ee66622ed6d3d004e6d8e5c1db5b31e281764698ecd559ba12  plugins/mcli/src  # 32 Dateien | vdr-plugin-mcli (https://github.com/vdr-projects/vdr-plugin-mcli)
 770b68b229d8c1d585f3f2a792c0034a18535059eba616e853b0a16e43a30e21  netceiver/libnetceiver  # 55 Dateien | libnetceiver (BayCom / ReelBoxNG, http://www.baycom.de/hardware/netceiver/)

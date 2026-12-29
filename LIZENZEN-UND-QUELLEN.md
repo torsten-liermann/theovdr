@@ -15,7 +15,7 @@ Die Verzeichnis-Prüfsummen (SHA-256 über die sortierte Dateiliste `F <sha256> 
 | Komponente | Version / Stand | Lizenz (SPDX) | Original-Quelle | Verzeichnis-SHA-256 (`src/HERKUNFT.sha256`) |
 | --- | --- | --- | --- | --- |
 | **VDR** (`src/vdr/src/`) + Patches `01`–`05` | 2.8.4 | GPL-2.0-or-later | Klaus Schmidinger – https://www.tvdr.de/ | `1643f4d7d914a1d6f7dabd88d747c1f85ee818273bb3f2e7e371a15ff8a7b07c` |
-| **vdr-plugin-reelbox** (`src/plugins/reelbox/src/`) + Patches `01`–`13` | VDR 2.8 / AVG II | GPL-2.0-or-later | https://github.com/vdr-projects/vdr-plugin-reelbox | `0beda2d616bbbf2a32db7fbd6c41b7262420065aa630e8db1ae51430f7eb3137` |
+| **vdr-plugin-reelbox** (`src/plugins/reelbox/src/`) + Patches `01`–`13` | VDR 2.8 / AVG II | GPL-2.0-or-later | https://github.com/pbiering/vdr-plugin-reelbox | `0beda2d616bbbf2a32db7fbd6c41b7262420065aa630e8db1ae51430f7eb3137` |
 | **ReelBoxNG Header** (`src/ehd/upstream/`, `hdshm3`/`bspshm`) | main | GPL-2.0-or-later | Peter Bieringer (`pbiering`) – https://github.com/pbiering/ReelBoxNG | `d14bcb703d0409e9e6712fea8186d8bfff97abb2bd6c73a93da3790c96ad61f7` |
 | **vdr-plugin-mcli** (`src/plugins/mcli/src/`) + Patches `01`–`05` | NetCeiver | GPL-2.0-or-later | https://github.com/vdr-projects/vdr-plugin-mcli | `9dfd899916b4f7ee66622ed6d3d004e6d8e5c1db5b31e281764698ecd559ba12` |
 | **libnetceiver** (`src/netceiver/libnetceiver/`) + Patch `01` | NetCeiver | GPL-2.0-or-later | BayCom / Reel Multimedia – http://www.baycom.de/hardware/netceiver/ | `770b68b229d8c1d585f3f2a792c0034a18535059eba616e853b0a16e43a30e21` |
