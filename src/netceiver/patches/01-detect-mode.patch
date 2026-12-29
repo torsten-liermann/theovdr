@@ -1,0 +1,261 @@
+diff -ruN pf-orig/preflight.c pf-new/preflight.c
+--- a/preflight.c	2026-12-26 23:31:04.765412629 +0100
++++ b/preflight.c	2026-12-26 23:59:31.103262375 +0100
+@@ -13,6 +13,7 @@
+ #include <stdint.h>
+ #include <unistd.h>
+ #include <string.h>
++#include <dirent.h>
+ #include <zlib.h>
+ #include <libxml/parser.h>
+ #define MAXNET 4
+@@ -234,17 +235,218 @@
+     xmlFreeDoc(doc);
+ }
+ 
++
++#define MAXWATCH 16
++struct watch_nic {
++    char name[IFNAMSIZ];
++    unsigned index;
++    int joined;
++    int last_carrier;
++    long last_seen;
++    long carrier_down_since;
++};
++
++static int read_carrier(const char *name) {
++    char path[128];
++    snprintf(path, sizeof(path), "/sys/class/net/%s/carrier", name);
++    FILE *f = fopen(path, "r");
++    if (!f) return -1;
++    int c = -1;
++    if (fscanf(f, "%d", &c) != 1) c = -1;
++    fclose(f);
++    return c;
++}
++
++static int is_eth_name(const char *n) {
++    return (strncmp(n, "eth", 3) == 0 || strncmp(n, "en", 2) == 0);
++}
++
++static void refresh_watch_nics(int fd, const struct in6_addr *grp_addr, struct watch_nic *wn, int *wn_count) {
++    DIR *d = opendir("/sys/class/net");
++    if (!d) return;
++    struct dirent *de;
++    while ((de = readdir(d)) != NULL) {
++        if (!is_eth_name(de->d_name)) continue;
++        unsigned idx = if_nametoindex(de->d_name);
++        if (!idx) continue;
++        int car = read_carrier(de->d_name);
++        int found = -1;
++        for (int i = 0; i < *wn_count; i++) {
++            if (!strcmp(wn[i].name, de->d_name)) { found = i; break; }
++        }
++        if (found < 0 && *wn_count < MAXWATCH) {
++            found = (*wn_count)++;
++            memset(&wn[found], 0, sizeof(wn[found]));
++            snprintf(wn[found].name, sizeof(wn[found].name), "%.*s", (int)(sizeof(wn[found].name) - 1), de->d_name);
++            wn[found].last_carrier = -1;
++        }
++        if (found < 0) continue;
++        struct watch_nic *w = &wn[found];
++        int need_join = 0;
++        if (w->index != idx) {
++            w->index = idx;
++            w->joined = 0;
++            need_join = 1;
++        }
++        if (car == 1 && w->last_carrier != 1) {
++            need_join = 1;
++        }
++        if (!w->joined) need_join = 1;
++        w->last_carrier = car;
++        if (car == 0) {
++            if (!w->carrier_down_since) w->carrier_down_since = now();
++        } else {
++            w->carrier_down_since = 0;
++        }
++        if (need_join) {
++            struct ipv6_mreq mreq = { .ipv6mr_multiaddr = *grp_addr, .ipv6mr_interface = idx };
++            if (w->joined) {
++                (void)setsockopt(fd, IPPROTO_IPV6, IPV6_LEAVE_GROUP, &mreq, sizeof(mreq));
++                w->joined = 0;
++            }
++            if (setsockopt(fd, IPPROTO_IPV6, IPV6_JOIN_GROUP, &mreq, sizeof(mreq)) == 0) {
++                w->joined = 1;
++            }
++        }
++    }
++    closedir(d);
++}
++
++static int run_watch(int loss_sec) {
++    if (loss_sec < 3) loss_sec = 3;
++    if (loss_sec > 120) loss_sec = 120;
++    int fd = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0), one = 1;
++    CHECK(fd);
++    CHECK(setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)));
++    CHECK(setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof(one)));
++    CHECK(setsockopt(fd, IPPROTO_IPV6, IPV6_RECVPKTINFO, &one, sizeof(one)));
++    struct in6_addr grp_addr;
++    if (inet_pton(AF_INET6, GROUP, &grp_addr) != 1) return 2;
++    struct sockaddr_in6 addr = { .sin6_family = AF_INET6, .sin6_port = htons(PORT), .sin6_addr = grp_addr };
++    CHECK(bind(fd, (struct sockaddr *)&addr, sizeof(addr)));
++
++    struct watch_nic wn[MAXWATCH];
++    int wn_count = 0;
++    char current_nc[IFNAMSIZ] = "";
++    long last_refresh = 0;
++    struct pollfd poller = { .fd = fd, .events = POLLIN };
++
++    for (;;) {
++        long t = now();
++        if (t != last_refresh) {
++            last_refresh = t;
++            refresh_watch_nics(fd, &grp_addr, wn, &wn_count);
++            if (current_nc[0]) {
++                int lost = 1;
++                for (int i = 0; i < wn_count; i++) {
++                    if (!strcmp(wn[i].name, current_nc)) {
++                        int car = read_carrier(wn[i].name);
++                        if (car == 0 && wn[i].carrier_down_since && (t - wn[i].carrier_down_since) >= 2) {
++                            lost = 1;
++                        } else if ((t - wn[i].last_seen) >= loss_sec) {
++                            lost = 1;
++                        } else {
++                            lost = 0;
++                        }
++                        break;
++                    }
++                }
++                if (lost) {
++                    printf("NC_LOST %s\n", current_nc);
++                    fflush(stdout);
++                    current_nc[0] = 0;
++                }
++            }
++        }
++
++        int ready = poll(&poller, 1, 250);
++        if (ready < 0 && errno == EINTR) continue;
++        if (ready <= 0) continue;
++
++        struct sockaddr_in6 src = {0};
++        struct iovec vec = { pkt, sizeof(pkt) };
++        union { struct cmsghdr align; unsigned char buf[CMSG_SPACE(sizeof(struct in6_pktinfo))]; } ctrl;
++        struct msghdr msg = {
++            .msg_name = &src, .msg_namelen = sizeof(src),
++            .msg_iov = &vec, .msg_iovlen = 1,
++            .msg_control = ctrl.buf, .msg_controllen = sizeof(ctrl.buf)
++        };
++        ssize_t size = recvmsg(fd, &msg, 0);
++        if (size <= 0 || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))) continue;
++
++        unsigned rx_if = 0;
++        int match_grp = 0;
++        for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
++            if (c->cmsg_level != IPPROTO_IPV6 || c->cmsg_type != IPV6_PKTINFO ||
++                c->cmsg_len < CMSG_LEN(sizeof(struct in6_pktinfo))) continue;
++            struct in6_pktinfo info;
++            memcpy(&info, CMSG_DATA(c), sizeof(info));
++            if (IN6_ARE_ADDR_EQUAL(&info.ipi6_addr, &grp_addr)) {
++                rx_if = info.ipi6_ifindex;
++                match_grp = 1;
++                break;
++            }
++        }
++        if (!match_grp || !rx_if) continue;
++
++        struct net tmp = {0};
++        char ifname[IFNAMSIZ] = "";
++        if (!if_indextoname(rx_if, ifname) || !is_eth_name(ifname)) continue;
++        tmp.name = ifname;
++        tmp.index = rx_if;
++        if (consume(&tmp, (size_t)size, &src.sin6_addr) <= 0) continue;
++
++        t = now();
++        int idx_slot = -1;
++        for (int i = 0; i < wn_count; i++) {
++            if (!strcmp(wn[i].name, ifname)) { idx_slot = i; break; }
++        }
++        if (idx_slot < 0 && wn_count < MAXWATCH) {
++            idx_slot = wn_count++;
++            memset(&wn[idx_slot], 0, sizeof(wn[idx_slot]));
++            snprintf(wn[idx_slot].name, sizeof(wn[idx_slot].name), "%s", ifname);
++            wn[idx_slot].index = rx_if;
++            wn[idx_slot].joined = 1;
++        }
++        if (idx_slot >= 0) {
++            wn[idx_slot].last_seen = t;
++            wn[idx_slot].carrier_down_since = 0;
++        }
++        if (strcmp(current_nc, ifname) != 0) {
++            if (current_nc[0]) {
++                printf("NC_LOST %s\n", current_nc);
++            }
++            snprintf(current_nc, sizeof(current_nc), "%s", ifname);
++            printf("NC_FOUND %s\n", current_nc);
++            fflush(stdout);
++        }
++    }
++    close(fd);
++    return 0;
++}
++
+ int main(int argc,char **argv){
+     setvbuf(stdout,NULL,_IOLBF,0);
++    int detect=0;
+     if(argc==2&&!strcmp(argv[1],"--stdin")){
+         net[0].name="Labor";
+         size_t s=fread(pkt,1,sizeof(pkt),stdin);
+         consume(&net[0],s,&in6addr_loopback);summary(&net[0]);return net[0].count?0:1;
+     }
++    if(argc>=2&&!strcmp(argv[1],"--watch")){
++        int loss=(argc>=3)?atoi(argv[2]):10;
++        return run_watch(loss);
++    }
++    if(argc>=4&&!strcmp(argv[1],"--detect")){
++        detect=1;
++        argv++;
++        argc--;
++    }
+     if(argc<3||argc>MAXNET+2)return 2;
+     const int duration=atoi(argv[1]);
+     if(duration<1||duration>180)return 2;
+     int fd=socket(AF_INET6,SOCK_DGRAM|SOCK_CLOEXEC,0),one=1;CHECK(fd);
++    CHECK(setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one)));
+     CHECK(setsockopt(fd,IPPROTO_IPV6,IPV6_V6ONLY,&one,sizeof(one)));
+     CHECK(setsockopt(fd,IPPROTO_IPV6,IPV6_RECVPKTINFO,&one,sizeof(one)));
+     struct sockaddr_in6 addr={.sin6_family=AF_INET6,.sin6_port=htons(PORT)};
+@@ -262,13 +464,14 @@
+     struct counters stats={0};
+     struct in6_addr tra;
+     if(inet_pton(AF_INET6,"ff18:2100::",&tra)!=1)return 2;
+-    CHECK(join4(fd,net[0].index,&tra));
++    if(!detect)CHECK(join4(fd,net[0].index,&tra));
+     long start=now(),first=0;
+     struct pollfd poller={.fd=fd,.events=POLLIN};
+     while(now()-start<duration){
++        if(detect&&first)break;
+         unsigned want=(entries==1&&net[0].count==1)?expected(net[0].box):0;
+         if(first&&now()-first>=5&&want&&(stats.idle&want)==want&&stats.tra>=3)break;
+-        int ready=poll(&poller,1,400);
++        int ready=poll(&poller,1,200);
+         if(ready<0&&errno==EINTR)continue;
+         CHECK(ready); if(!ready)continue;
+         struct sockaddr_in6 src={0};
+@@ -293,7 +496,12 @@
+     close(fd);
+     int found=0;
+     printf("Empfangsdauer %ld s, IPv6-Gruppe " GROUP ", UDP %d\n",now()-start,PORT);
+-    for(int i=0;i<entries;i++){summary(&net[i]);found+=net[i].count;}
++    for(int i=0;i<entries;i++){
++        summary(&net[i]);
++        found+=net[i].count;
++        if(detect&&net[i].count>0)printf("NC_NIC=%s\n",net[i].name);
++    }
++    if(detect)return found?0:1;
+     unsigned want=(found&&entries==1&&net[0].count==1)?expected(net[0].box):0;
+     unsigned idle=want?(stats.idle&want):stats.idle;
+     printf("Vorpruefung: Status=%u Zeilen=%u freie_Maske=%u belegt=%u XML_Fehler=%u\n",

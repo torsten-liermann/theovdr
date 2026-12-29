@@ -1,0 +1,303 @@
+# VDR plugin language source file.
+# Copyright (C) 2007 Klaus Schmidinger <Klaus.Schmidinger@tvdr.de>
+# This file is distributed under the same license as the VDR package.
+# Alberto Carraro <bertocar@tin.it>, 2001
+# Antonio Ospite <ospite@studenti.unina.it>, 2003
+# Sean Carlos <seanc@libero.it>, 2005
+# Davide Cavalca <davide125@tiscali.it>, 2008
+# Diego Pierotto <vdr-italian@tiscali.it>, 2008
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: VDR 1.5.7\n"
+"Report-Msgid-Bugs-To: <see README>\n"
+"POT-Creation-Date: 2021-12-11 18:04+0100\n"
+"PO-Revision-Date: 2010-11-06 19:59+0100\n"
+"Last-Translator: Diego Pierotto <vdr-italian@tiscali.it>\n"
+"Language-Team: Italian <vdr@linuxtv.org>\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"X-Poedit-Language: Italian\n"
+"X-Poedit-Country: ITALY\n"
+"X-Poedit-SourceCharset: utf-8\n"
+
+msgid "Switch to"
+msgstr ""
+
+msgid "Channel"
+msgstr ""
+
+msgid "without"
+msgstr ""
+
+msgid "Teletext"
+msgstr "Teletext"
+
+msgid "live"
+msgstr ""
+
+msgid "Switch back to live"
+msgstr ""
+
+msgid "Tuner available"
+msgstr ""
+
+msgid "display current pages"
+msgstr ""
+
+msgid "Tuner busy"
+msgstr ""
+
+msgid "display cached pages"
+msgstr ""
+
+msgid "cached"
+msgstr ""
+
+msgid "Channel Tuning Successful"
+msgstr ""
+
+msgid "Channel Tuning Not Successful"
+msgstr ""
+
+msgid "No Free Tuner Found - Use Cache Only"
+msgstr ""
+
+msgid "*** Config mode is not supported in 24-line mode ***"
+msgstr ""
+
+msgid "Hotkey level change is not supported in 24-line mode"
+msgstr ""
+
+msgid "Hotkey levels are disabled"
+msgstr ""
+
+msgid "Hotkey levels are not active"
+msgstr ""
+
+msgid "OSD presets are disabled"
+msgstr ""
+
+msgid "OSD presets are not active"
+msgstr ""
+
+msgid "Channel (press OK): "
+msgstr "Canale (premi OK): "
+
+msgid "Channels"
+msgstr ""
+
+msgid "with"
+msgstr ""
+
+msgid "Page"
+msgstr "Pagina"
+
+msgid "in cache"
+msgstr ""
+
+msgid "not found"
+msgstr "non trovata"
+
+msgid "please wait"
+msgstr ""
+
+msgid "Displays teletext on the OSD"
+msgstr "Mostra il teletext in OSD"
+
+msgid "Zoom"
+msgstr "Ingrandisci"
+
+msgid "Half page"
+msgstr "Metà pagina"
+
+msgid "Change channel"
+msgstr "Cambia canale"
+
+msgid "Switch background"
+msgstr "Cambia sfondo"
+
+msgid "Config"
+msgstr ""
+
+msgid "Footer Line"
+msgstr ""
+
+msgid "Answer"
+msgstr ""
+
+msgid "Pause"
+msgstr ""
+
+msgid "Hotkey Level+"
+msgstr ""
+
+msgid "Hotkey Level-"
+msgstr ""
+
+msgid "OSD Preset+"
+msgstr ""
+
+msgid "OSD Preset-"
+msgstr ""
+
+msgid "Jump to..."
+msgstr "Vai a..."
+
+msgid "Latin 1"
+msgstr ""
+
+msgid "Latin 2"
+msgstr ""
+
+msgid "Latin 3"
+msgstr ""
+
+msgid "Latin 4"
+msgstr ""
+
+msgid "Cyrillic"
+msgstr ""
+
+msgid "Reserved"
+msgstr ""
+
+msgid "Greek"
+msgstr ""
+
+msgid "Arabic"
+msgstr ""
+
+msgid "Hebrew"
+msgstr ""
+
+msgid "Hotkeys"
+msgstr ""
+
+msgid "None"
+msgstr ""
+
+msgid "Hotkeys+Stdkeys"
+msgstr ""
+
+msgid "Hide mainmenu entry"
+msgstr "Nascondi voce menu principale"
+
+msgid "Show clock"
+msgstr "Mostra orologio"
+
+msgid "Auto-update pages"
+msgstr "Aggiorn. automatico pagine"
+
+msgid "G0 code block"
+msgstr ""
+
+msgid "G2 code block"
+msgstr ""
+
+msgid "16-Color Mode"
+msgstr ""
+
+msgid "max"
+msgstr ""
+
+msgid "Presets"
+msgstr ""
+
+msgid "visible"
+msgstr ""
+
+msgid "OSD left (%)"
+msgstr ""
+
+msgid "OSD top (%)"
+msgstr ""
+
+msgid "OSD width (%)"
+msgstr ""
+
+msgid "OSD height (%)"
+msgstr ""
+
+msgid "OSD frame pixel"
+msgstr ""
+
+msgid "Text Font"
+msgstr ""
+
+msgid "Text Vertical Offset"
+msgstr ""
+
+msgid "Background transparency"
+msgstr "Trasparenza sfondo"
+
+msgid "Key bindings"
+msgstr "Tasti associati"
+
+msgid "Levels"
+msgstr ""
+
+msgid "Level"
+msgstr ""
+
+msgid "  Page number"
+msgstr "  Numero pagina"
+
+msgid "Half Page"
+msgstr ""
+
+msgid "ChangeChan"
+msgstr ""
+
+msgid "SwitchBack"
+msgstr ""
+
+msgid "FooterLine"
+msgstr ""
+
+msgid "HkLevel+"
+msgstr ""
+
+msgid "HkLevel-"
+msgstr ""
+
+msgid "Preset+"
+msgstr ""
+
+msgid "Preset-"
+msgstr ""
+
+msgid "Left"
+msgstr ""
+
+msgid "Top"
+msgstr ""
+
+msgid "Width"
+msgstr ""
+
+msgid "Height"
+msgstr ""
+
+msgid "Frame"
+msgstr ""
+
+msgid "TxVoffset"
+msgstr ""
+
+msgid "BackTrans"
+msgstr ""
+
+#~ msgid "OSD height"
+#~ msgstr "Altezza OSD"
+
+#~ msgid "OSD width"
+#~ msgstr "Larghezza OSD"
+
+#~ msgid "OSD horizontal align"
+#~ msgstr "Allineamento orizzontale OSD"
+
+#~ msgid "OSD vertical align"
+#~ msgstr "Allineamento verticale OSD"

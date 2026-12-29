@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generation": 2,
+  "stand": "2026-12-27",
+  "dateien": {
+    "anbieter.json": {
+      "sha256": "9e0628a63aaa16537c435b8e06bd5e3b29923c33d1fdd2b9e3b054e1b7476036",
+      "groesse_bytes": 14764
+    },
+    "reihenfolgen.json": {
+      "sha256": "b4900112b2cabeb2cc0b333e6d263b70ed1fd0c39f79ef2650269e069b2df8eb",
+      "groesse_bytes": 3938
+    },
+    "logos/index.json": {
+      "sha256": "587eb2472d9e1a3b8c198954f4e3b53afb92bd9af9d938268a0e13192b37c0f7",
+      "groesse_bytes": 380
+    },
+    "versionen.json": {
+      "sha256": "c82eceb48c15c5833758c2cde09a6c642d1236a175573cf24a3c789fd23d01e9",
+      "groesse_bytes": 3361
+    }
+  }
+}

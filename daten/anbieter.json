@@ -1,0 +1,329 @@
+{
+  "schema": 1,
+  "stand": "2026-12-27",
+  "hinweis": "Alle Eintraege stammen ausschliesslich aus belegten Quellen mit Fundstelle. Unbelegte Anbieter werden bewusst weggelassen. Die Suche bestaetigt die Parameter immer am eigenen Anschluss per NIT/SI.",
+  "laender": [
+    { "code": "DE", "name": "Deutschland" },
+    { "code": "AT", "name": "Österreich" },
+    { "code": "CH", "name": "Schweiz" }
+  ],
+  "anbieter": [
+    {
+      "id": "de-vodafone-kabel",
+      "land": "DE",
+      "name": "Vodafone Kabel (bundesweit / ehem. Kabel Deutschland)",
+      "empfangsart": "dvb-c",
+      "netzkennung": 61441,
+      "symbolrate": 6900,
+      "reihenfolge_id": "de-standard",
+      "startfrequenzen": [
+        { "system": "DVB-C", "frequenz_khz": 346000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 386000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 450000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 330000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 114000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 122000, "modulation": "QAM64",  "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 610000, "modulation": "QAM64",  "symbolrate": 6900 }
+      ],
+      "quellen": [
+        {
+          "bezeichnung": "Vodafone-Kabel-Helpdesk: Frequenzraster im Kabelnetz von Vodafone (Digital-TV 346-474, 522-562 MHz 256QAM; 610 MHz 64QAM)",
+          "url": "https://helpdesk.vodafonekabelforum.de/wiki/Frequenzraster_im_Kabelnetz_von_Vodafone",
+          "geprueft": "2026-12-27"
+        },
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-c/de-Kabel_Deutschland-Hannover",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-c/de-Kabel_Deutschland-Hannover",
+          "geprueft": "2026-12-27"
+        }
+      ]
+    },
+    {
+      "id": "de-vodafone-west",
+      "land": "DE",
+      "name": "Vodafone West (ehem. Unitymedia / Kabel BW: NRW, HE, BW)",
+      "empfangsart": "dvb-c",
+      "netzkennung": 0,
+      "symbolrate": 6900,
+      "reihenfolge_id": "de-standard",
+      "startfrequenzen": [
+        { "system": "DVB-C", "frequenz_khz": 346000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 114000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 113000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 121000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 354000, "modulation": "QAM64",  "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 386000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 450000, "modulation": "QAM256", "symbolrate": 6900 }
+      ],
+      "quellen": [
+        {
+          "bezeichnung": "Vodafone-Kabel-Helpdesk: Frequenzraster im Kabelnetz von Vodafone (harmonisiert ab 346 MHz)",
+          "url": "https://helpdesk.vodafonekabelforum.de/wiki/Frequenzraster_im_Kabelnetz_von_Vodafone",
+          "geprueft": "2026-12-27"
+        },
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-c/de-Unitymedia",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-c/de-Unitymedia",
+          "geprueft": "2026-12-27"
+        },
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-c/de-Kabel_BW",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-c/de-Kabel_BW",
+          "geprueft": "2026-12-27"
+        }
+      ]
+    },
+    {
+      "id": "de-netcologne-netaachen",
+      "land": "DE",
+      "name": "NetCologne / NetAachen",
+      "empfangsart": "dvb-c",
+      "netzkennung": 0,
+      "symbolrate": 6900,
+      "reihenfolge_id": "de-standard",
+      "startfrequenzen": [
+        { "system": "DVB-C", "frequenz_khz": 113000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 618000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 642000, "modulation": "QAM256", "symbolrate": 6900 }
+      ],
+      "quellen": [
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-c/de-NetAachen ([NetCologne])",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-c/de-NetAachen",
+          "geprueft": "2026-12-27"
+        }
+      ]
+    },
+    {
+      "id": "de-pyur-primacom",
+      "land": "DE",
+      "name": "PŸUR (ehem. PrimaCom)",
+      "empfangsart": "dvb-c",
+      "netzkennung": 0,
+      "symbolrate": 6900,
+      "reihenfolge_id": "de-standard",
+      "startfrequenzen": [
+        { "system": "DVB-C", "frequenz_khz": 121000, "modulation": "QAM64",  "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 169000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 314000, "modulation": "QAM256", "symbolrate": 6900 }
+      ],
+      "quellen": [
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-c/de-Primacom",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-c/de-Primacom",
+          "geprueft": "2026-12-27"
+        }
+      ]
+    },
+    {
+      "id": "de-komro-rosenheim",
+      "land": "DE",
+      "name": "komro (Rosenheim)",
+      "empfangsart": "dvb-c",
+      "netzkennung": 0,
+      "symbolrate": 6900,
+      "reihenfolge_id": "de-standard",
+      "startfrequenzen": [
+        { "system": "DVB-C", "frequenz_khz": 113000, "modulation": "QAM64",  "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 121000, "modulation": "QAM64",  "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 338000, "modulation": "QAM256", "symbolrate": 6900 }
+      ],
+      "quellen": [
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-c/de-komro-Rosenheim",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-c/de-komro-Rosenheim",
+          "geprueft": "2026-12-27"
+        }
+      ]
+    },
+    {
+      "id": "at-kabelsignal",
+      "land": "AT",
+      "name": "kabelplus / kabelsignal",
+      "empfangsart": "dvb-c",
+      "netzkennung": 0,
+      "symbolrate": 6900,
+      "reihenfolge_id": "at-standard",
+      "startfrequenzen": [
+        { "system": "DVB-C", "frequenz_khz": 314000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 322000, "modulation": "QAM256", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 330000, "modulation": "QAM256", "symbolrate": 6900 }
+      ],
+      "quellen": [
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-c/at-Kabelsignal",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-c/at-Kabelsignal",
+          "geprueft": "2026-12-27"
+        }
+      ]
+    },
+    {
+      "id": "at-liwest",
+      "land": "AT",
+      "name": "LIWEST (Oberösterreich / Linz)",
+      "empfangsart": "dvb-c",
+      "netzkennung": 0,
+      "symbolrate": 6900,
+      "reihenfolge_id": "at-standard",
+      "startfrequenzen": [
+        { "system": "DVB-C", "frequenz_khz": 394000, "modulation": "QAM64", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 402000, "modulation": "QAM64", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 410000, "modulation": "QAM64", "symbolrate": 6875 },
+        { "system": "DVB-C", "frequenz_khz": 418000, "modulation": "QAM64", "symbolrate": 6900 }
+      ],
+      "quellen": [
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-c/at-Liwest",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-c/at-Liwest",
+          "geprueft": "2026-12-27"
+        }
+      ]
+    },
+    {
+      "id": "at-salzburg-ag",
+      "land": "AT",
+      "name": "Salzburg AG",
+      "empfangsart": "dvb-c",
+      "netzkennung": 0,
+      "symbolrate": 6900,
+      "reihenfolge_id": "at-standard",
+      "startfrequenzen": [
+        { "system": "DVB-C", "frequenz_khz": 306000, "modulation": "QAM64", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 370000, "modulation": "QAM64", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 410000, "modulation": "QAM64", "symbolrate": 6900 },
+        { "system": "DVB-C", "frequenz_khz": 418000, "modulation": "QAM64", "symbolrate": 6900 }
+      ],
+      "quellen": [
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-c/at-SalzburgAG",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-c/at-SalzburgAG",
+          "geprueft": "2026-12-27"
+        }
+      ]
+    },
+    {
+      "id": "at-vienna",
+      "land": "AT",
+      "name": "Kabel Wien (ehem. UPC / Magenta)",
+      "empfangsart": "dvb-c",
+      "netzkennung": 0,
+      "symbolrate": 6900,
+      "reihenfolge_id": "at-standard",
+      "startfrequenzen": [
+        { "system": "DVB-C", "frequenz_khz": 377750, "modulation": "QAM256", "symbolrate": 6900 }
+      ],
+      "quellen": [
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-c/at-Vienna",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-c/at-Vienna",
+          "geprueft": "2026-12-27"
+        }
+      ]
+    },
+    {
+      "id": "ch-quickline",
+      "land": "CH",
+      "name": "Quickline (Schweiz)",
+      "empfangsart": "dvb-c",
+      "netzkennung": 0,
+      "symbolrate": 6900,
+      "reihenfolge_id": "ch-standard",
+      "startfrequenzen": [
+        { "system": "DVB-C", "frequenz_khz": 306000, "modulation": "QAM256", "symbolrate": 6900 }
+      ],
+      "quellen": [
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-c/ch-quickline-ewaarberg",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-c/ch-quickline-ewaarberg",
+          "geprueft": "2026-12-27"
+        }
+      ]
+    },
+    {
+      "id": "ch-sunrise-upc-zh",
+      "land": "CH",
+      "name": "Sunrise / ehem. UPC (Zürich)",
+      "empfangsart": "dvb-c",
+      "netzkennung": 0,
+      "symbolrate": 6900,
+      "reihenfolge_id": "ch-standard",
+      "startfrequenzen": [
+        { "system": "DVB-C", "frequenz_khz": 410000, "modulation": "QAM64", "symbolrate": 6900 }
+      ],
+      "quellen": [
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-c/ch-Zuerich-upc-cablecom",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-c/ch-Zuerich-upc-cablecom",
+          "geprueft": "2026-12-27"
+        }
+      ]
+    },
+    {
+      "id": "ch-sunrise-upc-be",
+      "land": "CH",
+      "name": "Sunrise / ehem. UPC (Bern)",
+      "empfangsart": "dvb-c",
+      "netzkennung": 0,
+      "symbolrate": 6900,
+      "reihenfolge_id": "ch-standard",
+      "startfrequenzen": [
+        { "system": "DVB-C", "frequenz_khz": 426000, "modulation": "QAM64", "symbolrate": 6900 }
+      ],
+      "quellen": [
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-c/ch-Bern-upc-cablecom",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-c/ch-Bern-upc-cablecom",
+          "geprueft": "2026-12-27"
+        }
+      ]
+    },
+    {
+      "id": "sat-astra-192e",
+      "land": "DE",
+      "name": "Astra 19,2° Ost (Europa / D-A-CH)",
+      "empfangsart": "dvb-s",
+      "orbital_position": "S19.2E",
+      "netzkennung": 1,
+      "symbolrate": 22000,
+      "reihenfolge_id": "de-standard",
+      "startfrequenzen": [
+        { "system": "DVB-S2", "frequenz_khz": 11494000, "polarisation": "H", "modulation": "8PSK", "symbolrate": 22000, "fec": "2/3" },
+        { "system": "DVB-S2", "frequenz_khz": 11362000, "polarisation": "H", "modulation": "8PSK", "symbolrate": 22000, "fec": "2/3" },
+        { "system": "DVB-S2", "frequenz_khz": 11347000, "polarisation": "V", "modulation": "8PSK", "symbolrate": 22000, "fec": "2/3" },
+        { "system": "DVB-S2", "frequenz_khz": 11582000, "polarisation": "H", "modulation": "8PSK", "symbolrate": 22000, "fec": "2/3" },
+        { "system": "DVB-S2", "frequenz_khz": 11053000, "polarisation": "H", "modulation": "8PSK", "symbolrate": 22000, "fec": "2/3" },
+        { "system": "DVB-S",  "frequenz_khz": 12188000, "polarisation": "H", "modulation": "QPSK", "symbolrate": 27500, "fec": "3/4" },
+        { "system": "DVB-S",  "frequenz_khz": 12545000, "polarisation": "H", "modulation": "QPSK", "symbolrate": 22000, "fec": "5/6" }
+      ],
+      "quellen": [
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-s/Astra-19.2E, Astra-1KR/1L/1N-19.2E",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-s/Astra-19.2E",
+          "geprueft": "2026-12-27"
+        }
+      ]
+    },
+    {
+      "id": "sat-hotbird-130e",
+      "land": "CH",
+      "name": "Eutelsat Hot Bird 13,0° Ost",
+      "empfangsart": "dvb-s",
+      "orbital_position": "S13.0E",
+      "netzkennung": 318,
+      "symbolrate": 27500,
+      "reihenfolge_id": "ch-standard",
+      "startfrequenzen": [
+        { "system": "DVB-S", "frequenz_khz": 10971000, "polarisation": "H", "modulation": "QPSK", "symbolrate": 27500, "fec": "3/4" },
+        { "system": "DVB-S", "frequenz_khz": 11526000, "polarisation": "H", "modulation": "QPSK", "symbolrate": 27500, "fec": "3/4" },
+        { "system": "DVB-S", "frequenz_khz": 10775000, "polarisation": "H", "modulation": "QPSK", "symbolrate": 28000, "fec": "3/4" }
+      ],
+      "quellen": [
+        {
+          "bezeichnung": "Debian vdr-team/dtv-scan-tables (Commit a3740d1f): dvb-s/Hotbird-13.0E",
+          "url": "https://salsa.debian.org/vdr-team/dtv-scan-tables/-/raw/a3740d1fca1e3623ebd2985bac355d9ec7200534/dvb-s/Hotbird-13.0E",
+          "geprueft": "2026-12-27"
+        }
+      ]
+    }
+  ]
+}

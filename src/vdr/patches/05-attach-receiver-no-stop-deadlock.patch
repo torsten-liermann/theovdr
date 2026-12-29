@@ -1,0 +1,30 @@
+--- a/device.c
++++ b/device.c
+@@ -1937,7 +1937,18 @@
+      return false;
+      }
+ #endif
++  // Wait for a previously cancelled receiver thread (Detach -> Cancel(-1)) to exit
++  // BEFORE holding mutexReceiver; otherwise Start() sleeps up to 3000 ms while
++  // Action() is blocked on mutexReceiver and fails to restart the receiver thread.
++  for (int tries = 0; tries < 5; tries++) {
++  if (!Running() && Active()) {
++     cTimeMs StopWait;
++     while (!Running() && Active() && StopWait.Elapsed() < 3000)
++           cCondWait::SleepMs(10);
++     }
+   cMutexLock MutexLock(&mutexReceiver);
++  if (!Running() && Active() && tries < 4)
++     continue;
+   for (int i = 0; i < MAXRECEIVERS; i++) {
+       if (!receiver[i]) {
+          for (int n = 0; n < Receiver->numPids; n++) {
+@@ -1972,6 +1983,8 @@
+          return true;
+          }
+       }
++  break;
++  }
+   esyslog("ERROR: no free receiver slot!");
+   return false;
+ }

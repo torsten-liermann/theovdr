@@ -1,0 +1,19 @@
+# Korrigiert die Prioritätsprüfung in cMcliDevice::ProvidesChannel für VDR 2.8.4.
+#
+# Seit VDR 2.x ist IDLEPRIORITY = -100, MINPRIORITY = -99 und TRANSFERPRIORITY = -1.
+# Das alte `Priority < 0` stammte noch aus VDR 1.7 (IDLEPRIORITY = -1) und ließ
+# negative Prioritäten (wie streamdev-server HTTPPriority = -10 für Web-Zuschauer)
+# fälschlich als „höher als jede aktive Aufnahme / Live-TV“ gelten!
+# Korrektur analog cDvbDevice::ProvidesChannel (vdr284/dvbdevice.c:2263):
+#   bool hasPriority = Priority == IDLEPRIORITY || Priority > this->Priority();
+--- a/device.c
++++ b/device.c
+@@ -451,7 +451,7 @@
+ bool cMcliDevice::ProvidesChannel (const cChannel * Channel, int Priority, bool * NeedsDetachReceivers) const
+ {
+ 	bool result = false;
+-	bool hasPriority = Priority < 0 || Priority > this->Priority ();
++	bool hasPriority = Priority == IDLEPRIORITY || Priority > this->Priority ();
+ 	bool needsDetachReceivers = false;
+ 	if (!m_enable) {
+ 		return false;

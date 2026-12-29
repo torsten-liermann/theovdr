@@ -1,0 +1,320 @@
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.so' '--exclude=.dependencies' '--exclude=*.mo' '--exclude=*.pot' a/channelgroups.c b/channelgroups.c
+--- a/channelgroups.c	2026-12-26 21:00:11.995442921 +0100
++++ b/channelgroups.c	2026-12-26 21:08:25.018820393 +0100
+@@ -58,7 +58,7 @@
+     if (!config.showVerticalText)
+         return;
+ 
+-#ifndef IMAGEMAGICK7
++#if !defined(IMAGEMAGICK7) && !defined(IMAGELIB_NONE)
+     pixmap_text = osdManager->CreatePixmap(__func__, "pixmap_text", 2, cRect(x + 6, y + 5, width - 12, height - 10));
+     if (pixmap_text)
+         pixmap_text->Clear();
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.so' '--exclude=.dependencies' '--exclude=*.mo' '--exclude=*.pot' a/config.c b/config.c
+--- a/config.c	2026-12-26 21:00:11.995442921 +0100
++++ b/config.c	2026-12-26 21:08:45.606793160 +0100
+@@ -206,7 +206,14 @@
+         style = eStyleBlendingMagick;
+         esyslog("tvguide: set magick blending style");
+     }
+-    
++#ifdef IMAGELIB_NONE
++    hideChannelLogos = 1;
++    hideEpgImages = 1;
++    if (style == eStyleGraphical || style == eStyleBlendingMagick) {
++        style = eStyleFlat;
++        esyslog("tvguide: IMAGELIB=none -> fallback to flat style");
++    }
++#endif
+ }
+ 
+ void cTVGuideConfig::SetLogoPath(cString path) {
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.so' '--exclude=.dependencies' '--exclude=*.mo' '--exclude=*.pot' a/config.h b/config.h
+--- a/config.h	2026-12-26 21:00:11.995442921 +0100
++++ b/config.h	2026-12-26 21:08:24.990820430 +0100
+@@ -65,7 +65,9 @@
+     fromSearchMenu = 1 << 3
+ };
+ 
++#ifndef IMAGELIB_NONE
+ #include <Magick++.h>
++#endif
+ #include <vdr/themes.h>
+ #include <vdr/plugin.h>
+ #include "osdmanager.h"
+@@ -74,7 +76,7 @@
+ #include "fontmanager.h"
+ #include "imagecache.h"
+ 
+-#ifdef IMAGEMAGICK
++#if !defined(IMAGELIB_NONE) && defined(IMAGEMAGICK)
+ #if MagickLibVersion >= 0x700
+ #define IMAGEMAGICK7
+ #endif
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.so' '--exclude=.dependencies' '--exclude=*.mo' '--exclude=*.pot' a/imagecache.c b/imagecache.c
+--- a/imagecache.c	2026-12-26 21:00:12.027442883 +0100
++++ b/imagecache.c	2026-12-26 21:08:45.646793107 +0100
+@@ -3,12 +3,52 @@
+ #include <map>
+ #include <vdr/channels.h>
+ #include "config.h"
++#ifndef IMAGELIB_NONE
+ #include "imagescaler.h"
++#endif
+ #include "tools.h"
+ #include "imagecache.h"
+ 
+ cImageCache *imgCache;
+ 
++#ifdef IMAGELIB_NONE
++
++cImageCache::cImageCache() : cImageMagickWrapper() {
++    tempStaticLogo = nullptr;
++    gridsAvailable = false;
++    cornerWidth = 0;
++    cornerHeight = 0;
++    groupsHead = nullptr;
++    groupsBottom = nullptr;
++    groupsLeft = nullptr;
++    groupsRight = nullptr;
++    imgLeft = nullptr;
++    imgLeftActive = nullptr;
++    imgRight = nullptr;
++    imgRightActive = nullptr;
++    imgHead = nullptr;
++    imgHeadActive = nullptr;
++    imgBottom = nullptr;
++    imgBottomActive = nullptr;
++    imgChannelgroupHead = nullptr;
++    imgChannelgroupBottom = nullptr;
++}
++
++cImageCache::~cImageCache() {
++    Clear();
++}
++
++void cImageCache::CreateCache(void) {}
++cImage *cImageCache::GetOsdElement(eOsdElementType type) { return nullptr; }
++cImage *cImageCache::GetGrid(int width, int height, bool active) { return nullptr; }
++cImage *cImageCache::GetChannelGroup(int width, int height) { return nullptr; }
++cImage *cImageCache::GetLogo(const cChannel *channel) { return nullptr; }
++cImage *cImageCache::GetIcon(std::string name, int width, int height) { return nullptr; }
++std::string cImageCache::GetCacheSize(eCacheType type) { return "0 MB"; }
++void cImageCache::Clear(void) {}
++
++#else
++
+ cImageCache::cImageCache() : cImageMagickWrapper() {
+     tempStaticLogo = nullptr;
+     groupsHead = nullptr;
+@@ -680,3 +720,4 @@
+     imgBottom = nullptr;
+     imgBottomActive = nullptr;
+ }
++#endif // IMAGELIB_NONE
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.so' '--exclude=.dependencies' '--exclude=*.mo' '--exclude=*.pot' a/imageloader.c b/imageloader.c
+--- a/imageloader.c	2026-12-26 21:00:12.027442883 +0100
++++ b/imageloader.c	2026-12-26 21:08:45.626793133 +0100
+@@ -8,6 +8,48 @@
+ #include "imageloader.h"
+ #include "tools.h"
+ 
++#ifdef IMAGELIB_NONE
++
++cImageLoader::cImageLoader() {
++}
++
++cImageLoader::~cImageLoader() {
++}
++
++bool cImageLoader::LoadLogo(const cChannel *channel, int width, int height) {
++    return false;
++}
++
++bool cImageLoader::LoadEPGImage(int eventID, int width, int height) {
++    return false;
++}
++
++bool cImageLoader::LoadAdditionalEPGImage(cString name) {
++    return false;
++}
++
++bool cImageLoader::LoadPoster(const char *poster, int width, int height, bool scale) {
++    return false;
++}
++
++bool cImageLoader::LoadIcon(const char *cIcon, int size) {
++    return false;
++}
++
++bool cImageLoader::LoadOsdElement(cString name, int width, int height) {
++    return false;
++}
++
++bool cImageLoader::DrawVerticalText(std::string text, int width, int height, tColor color, std::string font, int size, int direction) {
++    return false;
++}
++
++cImage cImageLoader::GetImage() {
++    return cImage(cSize(1, 1));
++}
++
++#else
++
+ using namespace Magick;
+ 
+ cImageLoader::cImageLoader() {
+@@ -222,3 +264,4 @@
+ cImage cImageLoader::GetImage() {
+     return CreateImageCopy();
+ }
++#endif // IMAGELIB_NONE
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.so' '--exclude=.dependencies' '--exclude=*.mo' '--exclude=*.pot' a/imageloader.h b/imageloader.h
+--- a/imageloader.h	2026-12-26 21:00:12.027442883 +0100
++++ b/imageloader.h	2026-12-26 21:08:25.010820403 +0100
+@@ -5,7 +5,9 @@
+ 
+ #include <vdr/osd.h>
+ #include <vdr/skins.h>
++#ifndef IMAGELIB_NONE
+ #include <Magick++.h>
++#endif
+ #include "imagemagickwrapper.h"
+ 
+ class cImageLoader  : public cImageMagickWrapper {
+@@ -20,11 +22,13 @@
+     bool LoadIcon(const char *cIcon, int size);
+     bool LoadOsdElement(cString name, int width, int height);
+     bool DrawVerticalText(std::string text, int width, int height, tColor color, std::string font, int size, int direction);
++#ifndef IMAGELIB_NONE
+     void drawTextOnImageGM(Magick::Image& img, const std::string& text,
+                            int x, int y, const std::string& font,
+                            unsigned int pointSize, tColor fillColor);
+     void rotateImage90DegreesClockwiseGM(const Magick::Image& src);
+     void rotateImage90DegreesCounterClockwiseGM(const Magick::Image& src);
++#endif
+ };
+ 
+ #endif //_TVGUIDE_IMAGELOADER_H
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.so' '--exclude=.dependencies' '--exclude=*.mo' '--exclude=*.pot' a/imagemagickwrapper.h b/imagemagickwrapper.h
+--- a/imagemagickwrapper.h	2026-12-26 21:00:12.027442883 +0100
++++ b/imagemagickwrapper.h	2026-12-26 21:08:25.002820414 +0100
+@@ -1,10 +1,28 @@
+ #ifndef __TVGUIDE_IMAGEMAGICKWRAPPER_H
+ #define __TVGUIDE_IMAGEMAGICKWRAPPER_H
+ 
++#include <string>
++#include <vdr/osd.h>
++
++#ifdef IMAGELIB_NONE
++
++class cImageMagickWrapper {
++public:
++    bool CreateBackground(tColor back, tColor blend, int width, int height) { return false; }
++    cImageMagickWrapper() {}
++    ~cImageMagickWrapper() {}
++protected:
++    cImage *CreateImage(int width, int height, bool preserveAspect = true) { return nullptr; }
++    cImage CreateImageCopy(void) { return cImage(cSize(1, 1)); }
++    bool LoadImage(std::string FileName, std::string Path, std::string Extension) { return false; }
++    bool LoadImage(const char *fullpath) { return false; }
++};
++
++#else
++
+ #define X_DISPLAY_MISSING
+ 
+ #include <Magick++.h>
+-#include <vdr/osd.h>
+ 
+ using namespace Magick;
+ 
+@@ -24,4 +42,6 @@
+     bool LoadImage(const char *fullpath);
+ };
+ 
++#endif // IMAGELIB_NONE
++
+ #endif //__TVGUIDE_IMAGEMAGICKWRAPPER_H
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.so' '--exclude=.dependencies' '--exclude=*.mo' '--exclude=*.pot' a/Makefile b/Makefile
+--- a/Makefile	2026-12-26 21:00:11.995442921 +0100
++++ b/Makefile	2026-12-26 21:08:45.586793186 +0100
+@@ -3,9 +3,10 @@
+ #
+ # $Id$
+ 
+-# External image lib to use: imagemagick, graphicsmagick	
++# External image lib to use: imagemagick, graphicsmagick, none
+ #IMAGELIB = imagemagick
+ #IMAGELIB = graphicsmagick
++#IMAGELIB = none
+ 
+ IMAGELIB ?= graphicsmagick
+ 
+@@ -58,18 +59,24 @@
+    INCLUDES += $(shell pkg-config --cflags Magick++)
+    LIBS += $(shell pkg-config --libs Magick++)
+    DEFINES += -DIMAGEMAGICK
++   IMAGELIB_OBJS = imagemagickwrapper.o imagescaler.o
+    $(info Compiling with ImageMagick++)
+ else ifeq ($(IMAGELIB), graphicsmagick)
+    INCLUDES += $(shell pkg-config --cflags GraphicsMagick++)
+    LIBS += $(shell pkg-config --libs GraphicsMagick++)
++   IMAGELIB_OBJS = imagemagickwrapper.o imagescaler.o
+    $(info Compiling with GraphicsMagick++)
++else ifeq ($(IMAGELIB), none)
++   DEFINES += -DIMAGELIB_NONE
++   IMAGELIB_OBJS =
++   $(info Compiling without image library)
+ else
+-   $(error ERROR: IMAGELIB must be either imagemagick or graphicsmagick)
++   $(error ERROR: IMAGELIB must be imagemagick, graphicsmagick or none)
+ endif
+ 
+ ### The object files (add further files here):
+ 
+-OBJS = $(PLUGIN).o channelepg.o channelgroups.o channeljump.o config.o detailview.o dummyelement.o epgelement.o fontmanager.o footer.o geometrymanager.o gridelement.o headergrid.o imagecache.o imageloader.o imagemagickwrapper.o imagescaler.o osdmanager.o recmanager.o recmenu.o recmenuitem.o recmenuview.o recmenus.o searchtimer.o setup.o statusheader.o styledpixmap.o switchtimer.o timeline.o timemanager.o timerconflict.o tools.o tvguideosd.o view.o
++OBJS = $(PLUGIN).o channelepg.o channelgroups.o channeljump.o config.o detailview.o dummyelement.o epgelement.o fontmanager.o footer.o geometrymanager.o gridelement.o headergrid.o imagecache.o imageloader.o $(IMAGELIB_OBJS) osdmanager.o recmanager.o recmenu.o recmenuitem.o recmenuview.o recmenus.o searchtimer.o setup.o statusheader.o styledpixmap.o switchtimer.o timeline.o timemanager.o timerconflict.o tools.o tvguideosd.o view.o
+ 
+ ### The main target:
+ 
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.so' '--exclude=.dependencies' '--exclude=*.mo' '--exclude=*.pot' a/recmenu.h b/recmenu.h
+--- a/recmenu.h	2026-12-26 21:00:12.027442883 +0100
++++ b/recmenu.h	2026-12-26 21:09:15.226753861 +0100
+@@ -3,6 +3,7 @@
+ 
+ #include "config.h"
+ #include "footer.h"
++#include <list>
+ #include "recmenuitem.h"
+ 
+ // --- cRecMenu  -------------------------------------------------------------
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.so' '--exclude=.dependencies' '--exclude=*.mo' '--exclude=*.pot' a/tvguide.c b/tvguide.c
+--- a/tvguide.c	2026-12-26 21:00:12.031442878 +0100
++++ b/tvguide.c	2026-12-26 21:08:45.598793170 +0100
+@@ -12,7 +12,9 @@
+ #include <vdr/plugin.h>
+ #include <vdr/device.h>
+ #include <vdr/menu.h>
++#ifndef IMAGELIB_NONE
+ #include <Magick++.h>
++#endif
+ 
+ #define DEFINE_CONFIG 1
+ #include "geometrymanager.h"
+@@ -98,6 +100,7 @@
+   return true;
+ }
+ 
++#ifndef IMAGELIB_NONE
+ __attribute__((constructor)) static void init(void) {
+ #ifndef IMAGEMAGICK
+    MagickLib::InitializeMagickEx(NULL, MAGICK_OPT_NO_SIGNAL_HANDER, nullptr);
+@@ -105,6 +108,7 @@
+    Magick::InitializeMagick(NULL);
+ #endif
+ }
++#endif
+ 
+ bool cPluginTvguide::Initialize(void) {
+     return true;

@@ -1,0 +1,53 @@
+# Behebt Speicherleck in cSVDRPServer::CmdLSTR (VDR 2.8.4)
+#
+# In svdrp.c:1977-1988 ruft CmdLSTR bei jeder Detailabfrage (`LSTR <id>` und
+# `LSTR <id> PATH`) `fdopen(file, "w")` auf, ohne das FILE-Objekt wieder
+# freizugeben ("// don't 'fclose(f)' here!"). Jede Abfrage verliert damit
+# ein glibc-FILE-Objekt samt Puffer im VDR-Prozess.
+#
+# Korrektur analog zu cSVDRPServer::CmdLSTE direkt darüber:
+#   - `LSTR <id> PATH` braucht kein fdopen, sondern antwortet direkt per Reply().
+#   - `LSTR <id>` dupliziert den Socket-Deskriptor via dup(file), öffnet ein
+#     temporäres FILE* via fdopen(fd, "w") und schließt es anschließend sauber
+#     per fclose(f) (schließt nur das Duplikat, nicht die SVDRP-Verbindung).
+--- a/svdrp.c
++++ b/svdrp.c
+@@ -1975,19 +1975,26 @@
+            }
+      if (Number) {
+         if (const cRecording *Recording = Recordings->GetById(strtol(Option, NULL, 10))) {
+-           FILE *f = fdopen(file, "w");
+-           if (f) {
+-              if (Path)
+-                 Reply(250, "%s", Recording->FileName());
+-              else {
+-                 Recording->Info()->Write(f, "215-");
+-                 fflush(f);
+-                 Reply(215, "End of recording information");
++           if (Path)
++              Reply(250, "%s", Recording->FileName());
++           else {
++              int fd = dup(file);
++              if (fd >= 0) {
++                 FILE *f = fdopen(fd, "w");
++                 if (f) {
++                    Recording->Info()->Write(f, "215-");
++                    fflush(f);
++                    Reply(215, "End of recording information");
++                    fclose(f);
++                    }
++                 else {
++                    Reply(451, "Can't open file connection");
++                    close(fd);
++                    }
+                  }
+-              // don't 'fclose(f)' here!
+-              }
+-           else
+-              Reply(451, "Can't open file connection");
++              else
++                 Reply(451, "Can't dup stream descriptor");
++              }
+            }
+         else
+            Reply(550, "Recording \"%s\" not found", Option);

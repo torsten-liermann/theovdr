@@ -1,0 +1,34 @@
+# Direct Sendungsinfo (cMenuEvent) on kInfo from Live TV even when tvguide
+# replaces osSchedule via MainMenuHooks (tvguide.replaceOriginalSchedule=1).
+# Without this patch, VDR's kInfo pushes kSchedule + kOk; tvguide catches
+# kSchedule and then immediately closes on kOk, breaking the '?' / Info key.
+--- a/vdr.c
++++ b/vdr.c
+@@ -1354,8 +1354,25 @@
+                         IsInfoMenu = false;
+                      }
+                   else {
+-                     cRemote::Put(kOk, true);
+-                     cRemote::Put(kSchedule, true);
++                     bool openedDirect = false;
++                     {
++                        LOCK_TIMERS_READ;
++                        LOCK_CHANNELS_READ;
++                        LOCK_SCHEDULES_READ;
++                        if (const cChannel *Channel = Channels->GetByNumber(cDevice::CurrentChannel())) {
++                           if (const cSchedule *Schedule = Schedules->GetSchedule(Channel)) {
++                              if (const cEvent *Event = Schedule->GetPresentEvent()) {
++                                 Menu = new cMenuEvent(Timers, Channels, Event, false, true);
++                                 Menu->Show();
++                                 openedDirect = true;
++                                 }
++                              }
++                           }
++                     }
++                     if (!openedDirect) {
++                        cRemote::Put(kOk, true);
++                        cRemote::Put(kSchedule, true);
++                        }
+                      }
+                   key = kNone; // nobody else needs to see this key
+                   }

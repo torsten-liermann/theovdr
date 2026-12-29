@@ -1,0 +1,200 @@
+diff -ruN '--exclude=*.o' '--exclude=*.so*' '--exclude=.dependencies' orig/AudioDecoderMpeg1.c p1/AudioDecoderMpeg1.c
+--- orig/AudioDecoderMpeg1.c	2022-06-06 07:58:30.000000000 +0200
++++ p1/AudioDecoderMpeg1.c	2026-12-26 20:02:25.219713213 +0100
+@@ -1,3 +1,17 @@
++#ifdef PROBE_NO_LEGACY_AV
++#include "AudioDecoderMpeg1.h"
++namespace Reel {
++    AudioDecoderMpeg1 *AudioDecoderMpeg1::instance_ = 0;
++    void AudioDecoderMpeg1::Create() { if (!instance_) instance_ = new AudioDecoderMpeg1; }
++    void AudioDecoderMpeg1::Destroy() NO_THROW { delete instance_; instance_ = 0; }
++    AudioDecoderMpeg1::AudioDecoderMpeg1() : decodePacket_(0), emptyQueue_(0) {}
++    AudioDecoderMpeg1::~AudioDecoderMpeg1() NO_THROW {}
++    AudioPacket *AudioDecoderMpeg1::Decode() { return 0; }
++    AudioPacket *AudioDecoderMpeg1::Flush() { return 0; }
++    void AudioDecoderMpeg1::PutEsPacket(Mpeg::EsPacket const &) {}
++    void AudioDecoderMpeg1::Reset(AudioPacketQueue *) {}
++}
++#else
+ /***************************************************************************
+  *   Copyright (C) 2005 by Reel Multimedia                                 *
+  *                                                                         *
+@@ -383,3 +397,5 @@
+ 
+     //--------------------------------------------------------------------------------------------------------------
+ }
++
++#endif
+diff -ruN '--exclude=*.o' '--exclude=*.so*' '--exclude=.dependencies' orig/AudioDecoderMpeg1.h p1/AudioDecoderMpeg1.h
+--- orig/AudioDecoderMpeg1.h	2022-06-06 07:58:30.000000000 +0200
++++ p1/AudioDecoderMpeg1.h	2026-12-26 20:02:25.219713213 +0100
+@@ -25,7 +25,9 @@
+ 
+ #include "AudioDecoder.h"
+ 
++#ifndef PROBE_NO_LEGACY_AV
+ #include <mad.h>
++#endif
+ 
+ namespace Reel
+ {
+@@ -74,6 +76,7 @@
+         AudioPacket       *decodePacket_;
+         AudioPacketQueue  *emptyQueue_;
+ 
++#ifndef PROBE_NO_LEGACY_AV
+         mad_fixed_t const *decodedSamples_[2];
+ 
+         Byte const *inputPtr_;
+@@ -90,6 +93,7 @@
+         UInt               madErrorCount_;
+ 
+         Byte   decodeBuffer_[DecodeBufferSize + MAD_BUFFER_GUARD];
++#endif
+     };
+ 
+     //--------------------------------------------------------------------------------------------------------------
+diff -ruN '--exclude=*.o' '--exclude=*.so*' '--exclude=.dependencies' orig/AudioOut.c p1/AudioOut.c
+--- orig/AudioOut.c	2022-06-06 07:58:30.000000000 +0200
++++ p1/AudioOut.c	2026-12-26 20:02:25.219713213 +0100
+@@ -1,3 +1,14 @@
++#ifdef PROBE_NO_LEGACY_AV
++#include "AudioOut.h"
++namespace Reel {
++    AudioOut::AudioOut(AudioPacketQueue &f, AudioPacketQueue &e)
++        : fullQueue_(f), emptyQueue_(e), aVSyncListener_(0), stc_(0), extStc_(0),
++          stcInterpolationTime_(0), suspendCount_(0), latency_(0),
++          aVSyncMode_(false), quit_(true), stcValid_(false) {}
++    AudioOut::~AudioOut() NO_THROW {}
++    Int AudioOut::Delay() const { return 0; }
++}
++#else
+ /***************************************************************************
+  *   Copyright (C) 2005 by Reel Multimedia                                 *
+  *                                                                         *
+@@ -485,3 +496,5 @@
+ 
+     //--------------------------------------------------------------------------------------------------------------
+ }
++
++#endif
+diff -ruN '--exclude=*.o' '--exclude=*.so*' '--exclude=.dependencies' orig/AudioOut.h p1/AudioOut.h
+--- orig/AudioOut.h	2022-06-06 07:58:30.000000000 +0200
++++ p1/AudioOut.h	2026-12-26 20:02:25.219713213 +0100
+@@ -27,7 +27,9 @@
+ #include "AVSyncListener.h"
+ #include "Thread.h"
+ 
++#ifndef PROBE_NO_LEGACY_AV
+ #include <alsa/asoundlib.h>
++#endif
+ 
+ namespace Reel
+ {
+@@ -101,8 +103,10 @@
+         bool volatile stcValid_;
+ 
+         SampleRate           sampleRate_;
++#ifndef PROBE_NO_LEGACY_AV
+         snd_pcm_t           *pcmHandle_;
+         snd_pcm_hw_params_t *hwParams_;
++#endif
+ 
+         enum
+         {
+diff -ruN '--exclude=*.o' '--exclude=*.so*' '--exclude=.dependencies' orig/Makefile p1/Makefile
+--- orig/Makefile	2022-06-06 07:58:30.000000000 +0200
++++ p1/Makefile	2026-12-26 20:02:25.219713213 +0100
+@@ -54,11 +54,15 @@
+ LOCDIR = $(DESTDIR)$(call PKGCFG,locdir)
+ 
+ ifdef HD_ONLY
+-  DEFINES=-DHD_ONLY=1
++  DEFINES += -DHD_ONLY=1
+ endif
+ 
+ ifdef HDMI_ONLY
+-  DEFINES=-DHDMI_ONLY=1
++  DEFINES += -DHDMI_ONLY=1
++endif
++
++ifdef PROBE_NO_LEGACY_AV
++  DEFINES += -DPROBE_NO_LEGACY_AV=1
+ endif
+ 
+ ifdef REELVDR
+@@ -72,7 +76,7 @@
+ TMPDIR ?= /tmp
+ 
+ BSPINCLUDE = -I$(BSPSHM) -I$(BSPSHM)/include
+-HDINCLUDE = -I$(HDSHM) -I$(HDSHM)/include
++HDINCLUDE = -I$(HDSHM) -I$(HDSHM)/include $(if $(HDSHM_PROBE),-I$(HDSHM_PROBE))
+ ifdef REELBUILD
+ LIBMAD     ?= ../../../../temp/docimage/libs/libmad
+ LIBASOUND  ?= ../../../../temp/docimage/libs/alsa-lib
+@@ -124,7 +128,11 @@
+   DEFINES += -DNOT_THEME_LIKE
+ endif
+ 
+-LIBS += -lasound -lmad $(LIBPNG) -lavcodec -lswscale -la52 -lpng
++ifdef PROBE_NO_LEGACY_AV
++  LIBS += $(LIBPNG) -lpthread
++else
++  LIBS += -lasound -lmad $(LIBPNG) -lavcodec -lswscale -la52 -lpng
++endif
+ 
+ ### The version number of this plugin (taken from the main source file):
+ 
+diff -ruN '--exclude=*.o' '--exclude=*.so*' '--exclude=.dependencies' orig/ReelBoxDevice.c p1/ReelBoxDevice.c
+--- orig/ReelBoxDevice.c	2022-06-06 07:58:30.000000000 +0200
++++ p1/ReelBoxDevice.c	2026-12-26 20:02:25.219713213 +0100
+@@ -35,7 +35,9 @@
+ #include <vdr/dvbspu.h>
+ #include <vdr/channels.h>
+ 
++#ifndef HDMI_ONLY
+ #include <alsa/asoundlib.h>
++#endif
+ #include <iostream>
+ #include <vector>
+ //#include <a52dec/a52.h>
+diff -ruN '--exclude=*.o' '--exclude=*.so*' '--exclude=.dependencies' orig/ReelBoxDevice.h p1/ReelBoxDevice.h
+--- orig/ReelBoxDevice.h	2022-06-06 07:58:30.000000000 +0200
++++ p1/ReelBoxDevice.h	2026-12-26 20:02:25.219713213 +0100
+@@ -35,10 +35,12 @@
+ #include <vdr/device.h>
+ #include <vdr/plugin.h>
+ #include <vdr/remux.h>
++#ifndef PROBE_NO_LEGACY_AV
+ extern "C" {
+ #include <a52dec/mm_accel.h>
+ #include <a52dec/a52.h>
+ }
++#endif
+ 
+ #ifdef REELVDR
+ #include <vdr/reelboxbase.h>
+diff -ruN '--exclude=*.o' '--exclude=*.so*' '--exclude=.dependencies' orig/VideoPlayerPipHd.c p1/VideoPlayerPipHd.c
+--- orig/VideoPlayerPipHd.c	2026-12-22 09:22:49.219358848 +0100
++++ p1/VideoPlayerPipHd.c	2026-12-26 20:02:25.219713213 +0100
+@@ -1,3 +1,14 @@
++#ifdef PROBE_NO_LEGACY_AV
++#include "VideoPlayerPipHd.h"
++namespace Reel {
++    void VideoPlayerPipHd::Create() { if (!instance_) instance_ = new VideoPlayerPipHd; }
++    void VideoPlayerPipHd::Clear() {}
++    void VideoPlayerPipHd::PlayPacket(Mpeg::EsPacket const &, bool) {}
++    void VideoPlayerPipHd::SetDimensions(UInt x, UInt y, UInt w, UInt h) { xpos=x; ypos=y; width=w; height=h; }
++    void VideoPlayerPipHd::Start() {}
++    void VideoPlayerPipHd::Stop() {}
++}
++#else
+ /***************************************************************************
+  *   Copyright (C) 2005-2008 by Reel Multimedia                            *
+  *                                                                         *
+@@ -664,3 +675,5 @@
+ 	    decoder=NULL;
+     }
+ }
++
++#endif

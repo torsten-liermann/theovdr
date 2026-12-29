@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TheoVDR 1.0.3 – Kurzanleitung</title>
+<style>
+  @page {
+    size: A4 portrait;
+    margin: 10mm 11mm;
+  }
+  * {
+    box-sizing: border-box;
+  }
+  :root {
+    --bg: #0D1B26;
+    --surface: #182C3A;
+    --accent: #7FB028;
+    --accent-soft: #EEF7DC;
+    --ink: #13202B;
+    --muted: #4A5B68;
+    --border: #CBD6DF;
+    --card-bg: #F7FAFC;
+    --red: #D93840;
+    --green: #1E9E50;
+    --yellow: #C99700;
+    --blue: #2468CC;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: 'Lato', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    font-size: 9.1pt;
+    line-height: 1.35;
+    color: var(--ink);
+    background: #E9EFF4;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .page {
+    width: 210mm;
+    min-height: 277mm;
+    max-height: 277mm;
+    margin: 8mm auto;
+    padding: 10mm 11mm;
+    background: #FFFFFF;
+    box-shadow: 0 2px 12px rgba(13, 27, 38, 0.14);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+  }
+  .page-break {
+    page-break-after: always;
+    break-after: page;
+  }
+  @media print {
+    html, body { background: #FFFFFF; }
+    .page {
+      width: auto;
+      min-height: 275mm;
+      max-height: 275mm;
+      margin: 0;
+      padding: 0;
+      box-shadow: none;
+    }
+  }
+  header {
+    background: var(--bg);
+    color: #F3F8FC;
+    padding: 9px 14px;
+    border-radius: 6px;
+    border-bottom: 3px solid #C0EE69;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 9px;
+  }
+  header h1 {
+    margin: 0;
+    font-size: 14pt;
+    letter-spacing: 0.2px;
+  }
+  header .sub {
+    font-size: 8.8pt;
+    color: #C0EE69;
+    font-weight: 700;
+  }
+  h2 {
+    margin: 0 0 5px 0;
+    font-size: 10.6pt;
+    color: var(--bg);
+    border-bottom: 1.5px solid var(--border);
+    padding-bottom: 3px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .num {
+    display: inline-block;
+    background: var(--bg);
+    color: #C0EE69;
+    font-weight: 700;
+    font-size: 8.5pt;
+    width: 18px;
+    height: 18px;
+    line-height: 18px;
+    text-align: center;
+    border-radius: 4px;
+    flex-shrink: 0;
+  }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .card {
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 9px;
+    margin-bottom: 6px;
+  }
+  .card-accent {
+    background: var(--accent-soft);
+    border: 1px solid #B7D87B;
+  }
+  p { margin: 0 0 5px 0; }
+  ul, ol {
+    margin: 0 0 4px 0;
+    padding-left: 16px;
+  }
+  li { margin-bottom: 2.5px; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 8.8pt;
+  }
+  th, td {
+    text-align: left;
+    padding: 3.5px 6px;
+    border-bottom: 1px solid #DDE5EC;
+    vertical-align: top;
+  }
+  th {
+    background: #EAF0F5;
+    color: var(--bg);
+    font-weight: 700;
+  }
+  .key {
+    display: inline-block;
+    font-family: 'DejaVu Sans Mono', monospace;
+    font-size: 8.2pt;
+    font-weight: 700;
+    background: #FFFFFF;
+    border: 1px solid #9FB0BE;
+    border-radius: 3px;
+    padding: 0.5px 5px;
+    color: var(--bg);
+    white-space: nowrap;
+  }
+  .dot {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    vertical-align: middle;
+    margin-right: 3px;
+  }
+  .dot-r { background: var(--red); }
+  .dot-g { background: var(--green); }
+  .dot-y { background: var(--yellow); }
+  .dot-b { background: var(--blue); }
+  code {
+    font-family: 'DejaVu Sans Mono', monospace;
+    font-size: 8.3pt;
+    background: #E8EFF5;
+    padding: 0.5px 4px;
+    border-radius: 3px;
+  }
+  .trouble dt {
+    font-weight: 700;
+    color: var(--bg);
+    margin-top: 4px;
+  }
+  .trouble dd {
+    margin: 1px 0 4px 0;
+    color: #253440;
+  }
+  footer {
+    border-top: 1px solid var(--border);
+    padding-top: 5px;
+    font-size: 7.9pt;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .content {
+    flex: 1;
+  }
+</style>
+</head>
+<body>
+
+<!-- ==================== SEITE 1 ==================== -->
+<section class="page page-break">
+  <div class="content">
+    <header>
+      <h1>TheoVDR 1.0.3 · Kurzanleitung</h1>
+      <span class="sub">VDR für die ReelBox Avantgarde II · Seite 1 von 2</span>
+    </header>
+
+    <div class="card">
+      <h2><span class="num">1</span> Anschließen und Einschalten</h2>
+      <div class="grid-2">
+        <ol>
+          <li><strong>Kabelanschluss (DVB-C):</strong> Antennenkabel aus der Kabeldose an den Kabeleingang der ReelBox anschließen (bei mehreren Kabeln bis zu 3 Eingänge nutzbar).</li>
+          <li><strong>Fernseher (HDMI):</strong> HDMI-Kabel zwischen der HD-Karte der ReelBox und einem freien HDMI-Eingang Ihres Fernsehers verbinden.</li>
+        </ol>
+        <ol start="3">
+          <li><strong>Heimnetz (optional, für Handy &amp; Browser):</strong> Netzwerkkabel am freien LAN-Anschluss mit Ihrem Router (DHCP) verbinden. <em>Fernsehen und Aufnehmen funktionieren auch ohne Netzwerk.</em></li>
+          <li><strong>Strom:</strong> Netzkabel einstecken, Netzschalter auf der Rückseite einschalten und kurz warten (Startdauer ca. 20–30 Sekunden).</li>
+        </ol>
+      </div>
+    </div>
+
+    <div class="card card-accent">
+      <h2><span class="num">2</span> Ersteinrichtung (6 Schritte mit der Fernbedienung)</h2>
+      <p>Beim ersten Start erscheint automatisch die <strong>Ersteinrichtung</strong> auf dem Fernseher. Sie führen sie allein mit der Reel-Fernbedienung durch (<span class="key">↑</span> <span class="key">↓</span> wählen, <span class="key">←</span> <span class="key">→</span> ändern, <span class="key">OK</span> oder <span class="dot dot-g"></span>Grün weiter):</p>
+      <ol>
+        <li><strong>Sprache:</strong> Menü- und Tonsprache wählen (Vorgabe: Deutsch) und mit <span class="key">OK</span> bestätigen.</li>
+        <li><strong>Bildformat und Ton:</strong> Für moderne Flachbild-Fernseher passt die Vorgabe <strong>16:9 · 720p50 · HDMI Stereo (PCM)</strong>. Bei Bedarf auf Dolby Digital oder 1080i50 umstellen.</li>
+        <li><strong>Empfang prüfen:</strong> Jeder erkannte Kabel-Tuner wird automatisch auf Empfangssignal geprüft. Zeigt ein angeschlossener Tuner „Kein Signal“, Antennenkabel prüfen und <span class="dot dot-y"></span>Gelb (<em>Erneut prüfen</em>) drücken.</li>
+        <li><strong>Sendersuche:</strong> Mit <span class="key">OK</span> starten. Die Box findet automatisch das Kabelnetz (NIT) bzw. durchsucht alle Kabelfrequenzen, trennt <strong>Fernsehen</strong> und <strong>Radio</strong>, kennzeichnet verschlüsselte Sender und ordnet bekannte deutsche Programme nach vorn.</li>
+        <li><strong>Netzwerk &amp; Handy:</strong> Zeigt Ihre Heimnetz-Adresse (z. B. <code>http://&lt;Box-IP&gt;:8089/tv</code>) sowie einen <strong>QR-Code</strong> und 6-stelligen Kopplungscode fürs Smartphone.</li>
+        <li><strong>Fertig:</strong> Mit <span class="key">OK</span> startet sofort das Fernsehbild.</li>
+      </ol>
+      <p style="margin-bottom:0;"><strong>Tipp:</strong> Die Ersteinrichtung und die Sendersuche können Sie jederzeit erneut öffnen über <span class="key">Menü</span> → <strong>Einstellungen</strong> → <strong>Ersteinrichtung</strong> oder <strong>Sendersuche</strong>. Bei einer späteren Sendersuche bleiben Ihre <strong>Favoriten</strong> und <strong>Timer</strong> erhalten.</p>
+    </div>
+
+    <div class="card" style="margin-bottom:0;">
+      <h2><span class="num">3</span> Die wichtigsten Tasten der Reel-Fernbedienung</h2>
+      <table>
+        <thead>
+          <tr>
+            <th style="width:27%;">Taste</th>
+            <th style="width:36%;">Im laufenden Fernsehbild</th>
+            <th style="width:37%;">Im Menü / in Listen</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="key">↑</span> <span class="key">↓</span> / <span class="key">CH+</span> <span class="key">CH−</span></td>
+            <td>Sender umschalten</td>
+            <td>Zeile hoch / runter</td>
+          </tr>
+          <tr>
+            <td><span class="key">←</span> <span class="key">→</span> / <span class="key">VOL+</span> <span class="key">VOL−</span></td>
+            <td>Sendergruppe wechseln / Lautstärke</td>
+            <td>Seite blättern / Wert ändern</td>
+          </tr>
+          <tr>
+            <td><span class="key">OK</span> / <span class="key">Exit</span></td>
+            <td>Senderinfo einblenden / Einblendung schließen</td>
+            <td>Bestätigen / einen Schritt zurück</td>
+          </tr>
+          <tr>
+            <td><span class="key">0</span>–<span class="key">9</span> / <span class="key">0</span></td>
+            <td>Sendernummer direkt wählen / <span class="key">0</span> = voriger Sender</td>
+            <td>Direktauswahl nummerierter Punkte</td>
+          </tr>
+          <tr>
+            <td><span class="key">Menü</span> / <span class="key">Setup</span></td>
+            <td>Hauptmenü öffnen / Einstellungen öffnen</td>
+            <td>Menü schließen</td>
+          </tr>
+          <tr>
+            <td><span class="key">EPG</span> (Guide) / <span class="key">?</span></td>
+            <td>Programmführer (Übersicht) / Sendungsinfo</td>
+            <td>Details zur gewählten Sendung</td>
+          </tr>
+          <tr>
+            <td><span class="key">● Aufn.</span> / <span class="key">■ Stopp</span></td>
+            <td>Sofortaufnahme starten / Wiedergabe beenden</td>
+            <td>In EPG: Sendung zur Aufnahme vormerken</td>
+          </tr>
+          <tr>
+            <td><span class="key">Uhr</span> / <span class="key">PVR</span> / <span class="key">Text</span></td>
+            <td>Timerliste / Aufnahmearchiv / Videotext</td>
+            <td>Direktaufruf der jeweiligen Funktion</td>
+          </tr>
+          <tr>
+            <td><span class="dot dot-r"></span><span class="dot dot-g"></span><span class="dot dot-y"></span><span class="dot dot-b"></span> Farbtasten</td>
+            <td><span class="dot dot-r"></span>Aufnahmen · <span class="dot dot-g"></span>Programm · <span class="dot dot-y"></span>Kanäle · <span class="dot dot-b"></span>Timer</td>
+            <td>Funktion laut Beschriftung am unteren Rand</td>
+          </tr>
+          <tr>
+            <td><span class="key">Audio</span> / <span class="key">Power</span></td>
+            <td>Tonspur wechseln / Box geordnet ausschalten</td>
+            <td>—</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <footer>
+    <span>TheoVDR 1.0.3 · VDR für die ReelBox Avantgarde II (ohne Fernwartungszugang)</span>
+    <span>Seite 1 / 2</span>
+  </footer>
+</section>
+
+<!-- ==================== SEITE 2 ==================== -->
+<section class="page">
+  <div class="content">
+    <header>
+      <h1>TheoVDR 1.0.3 · Aufnehmen, Handy &amp; Hilfe</h1>
+      <span class="sub">Kurzanleitung · Seite 2 von 2</span>
+    </header>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2><span class="num">4</span> Aufnehmen und Archiv</h2>
+        <ul>
+          <li><strong>Sofortaufnahme:</strong> Im laufenden Fernsehbild <span class="key">● Aufn.</span> drücken. Die rote Aufnahme-LED an der Front leuchtet.</li>
+          <li><strong>Geplante Aufnahme (Timer):</strong> <span class="key">EPG</span> drücken, Sendung wählen und <span class="dot dot-r"></span>Rot (<em>Aufnehmen</em>) drücken. Alle Timer stehen unter <span class="key">Uhr</span> bzw. <span class="dot dot-b"></span>Blau.</li>
+          <li><strong>Automatisches Aufwecken:</strong> Schalten Sie die Box per <span class="key">Power</span> aus. Für geplante Timer weckt sich die ReelBox ca. 5 Minuten vor Beginn selbstständig auf und schaltet danach wieder ab.</li>
+          <li><strong>Serien automatisch aufnehmen:</strong> Unter <span class="key">Menü</span> → <strong>Suchtimer</strong> nach Titel suchen und als Suchtimer speichern.</li>
+          <li><strong>Laufende Aufnahme beenden:</strong> <span class="key">Menü</span> öffnen und den obersten Eintrag <em>Aufnahme stoppen</em> wählen (oder in der Timerliste <span class="key">Uhr</span> löschen).</li>
+          <li><strong>Abspielen &amp; Löschen:</strong> <span class="dot dot-r"></span>Rot (oder <span class="key">PVR</span>) öffnet alle Aufnahmen. <span class="key">OK</span> startet, <span class="key">◄◄</span>/<span class="key">►►</span> spult, <span class="key">■</span> stoppt, <span class="dot dot-y"></span>Gelb löscht.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2><span class="num">5</span> Fernsehen &amp; Steuerung am Handy</h2>
+        <p>Ist die ReelBox per Kabel mit Ihrem Router verbunden, bietet sie im Heimnetz eine eigene Weboberfläche (kein Konto, keine Cloud):</p>
+        <ul>
+          <li><strong>Live-TV, EPG &amp; Archiv im Browser:</strong><br><code>http://&lt;Box-Adresse&gt;:8089/tv</code><br>Funktioniert direkt im Heimnetz ohne Kopplung.</li>
+          <li><strong>Handy-Fernbedienung &amp; Timer-Verwaltung:</strong><br><code>http://&lt;Box-Adresse&gt;:8089/</code><br>Einmalig koppeln über den <strong>QR-Code</strong> aus der Ersteinrichtung (Schritt 5) oder über den 6-stelligen Zahlencode.</li>
+          <li><strong>Adresse &amp; Code später nachsehen:</strong><br><span class="key">Menü</span> → <strong>Befehle</strong> → <em>Web-App Adresse anzeigen</em> bzw. <em>Handy-Kopplungscode anzeigen</em>.</li>
+          <li><strong>Vorrang für den Fernseher:</strong> Aufnahmen und das laufende Fernsehbild haben immer Vorrang vor Browser-Zuschauern.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2><span class="num">6</span> Wenn etwas nicht geht</h2>
+      <dl class="trouble">
+        <dt>Kein Bild oder schwarzer Bildschirm nach dem Einschalten</dt>
+        <dd>Warten Sie ca. 30 Sekunden ab (die HD-Karte startet mit) und prüfen Sie am Fernseher den gewählten HDMI-Eingang. Prüfen Sie bei Bedarf die Auflösung unter <span class="key">Menü</span> → <strong>Einstellungen</strong> → <strong>Ersteinrichtung</strong> (Schritt 2: <em>720p50</em>).</dd>
+
+        <dt>„Kanal nicht verfügbar“ oder fehlende Sender nach Umzug / Netzwechsel</dt>
+        <dd>Antennenkabel fest einstecken und neue Suche starten: <span class="key">Menü</span> → <strong>Sendersuche</strong> (läuft im laufenden Betrieb, ohne Neustart). Verschlüsselte Sender sind mit Schloss/<em>Verschl.</em> gekennzeichnet und benötigen ein passendes CI-Modul mit Smartcard.</dd>
+
+        <dt>Web-App am Handy nicht erreichbar</dt>
+        <dd>Netzwerkkabel am Router prüfen; Handy muss im selben WLAN/Heimnetz sein. Aktuelle IP-Adresse (DHCP kann sich ändern) über <span class="key">Menü</span> → <strong>Befehle</strong> → <em>Web-App Adresse anzeigen</em> ablesen. Fernsehen und Aufnahmen laufen auch ohne Netzwerk normal weiter.</dd>
+
+        <dt>Box reagiert nicht auf die Fernbedienung</dt>
+        <dd>Batterien prüfen und freie Sicht zur Frontblende sicherstellen. Alternativ die Tasten direkt an der Gerätefront nutzen. Reagiert die Box gar nicht mehr: Netzschalter hinten 10 Sekunden ausschalten und neu starten (Dateisystem prüft sich automatisch).</dd>
+
+        <dt>Box für eine Weitergabe komplett leeren</dt>
+        <dd><span class="key">Menü</span> → <strong>Befehle</strong> → <strong>Für Weitergabe zurücksetzen</strong>. Nach zweifacher Bestätigung werden alle Aufnahmen, Timer, Favoriten, Kopplungen, NAS-Daten und Protokolle gelöscht; danach startet die Ersteinrichtung neu.</dd>
+      </dl>
+    </div>
+
+    <div class="card" style="margin-bottom:0; background:#F2F6F9;">
+      <h2><span class="num">i</span> Freie Software, Lizenzen &amp; Firmware-Herkunft (Kurzhinweis)</h2>
+      <p style="margin-bottom:3px;"><strong>TheoVDR 1.0.3</strong> (VDR für die ReelBox Avantgarde II) nutzt <strong>VDR 2.8.4</strong>, zehn VDR-Plugins (<code>reelbox</code>, <code>mcli</code>, <code>skinavg</code>, <code>tvguide</code>, <code>avgweb</code>, <code>avgsetup</code>, <code>epgsearch</code>, <code>osdteletext</code>, <code>femon</code>, <code>streamdev-server</code>), <code>libnetceiver</code>, Linux-Kernel 6.1, BusyBox und SYSLINUX unter der <strong>GNU General Public License (GPL v2 / v3)</strong> sowie das minimale Remuxing-Werkzeug <code>reel-media</code> (FFmpeg 5.1.9) unter <strong>LGPL v2.1</strong> (Lizenztext im Gerät unter <code>/usr/share/doc/ffmpeg/COPYING.LGPLv2.1</code>). Schriften: Lato (SIL OFL 1.1) und DejaVu Sans Mono.</p>
+      <p style="margin-bottom:0;"><strong>HD-Karten-Firmware (<code>fw/karte.bin</code>):</strong> Unveränderte Original-/Community-Firmware <code>linux.bin</code> für die verbaute ReelBox HD Extension (Micronas DeCypher 8100, PCI <code>1905:8100</code>; MIPS-Linux 2.6.12.6 Build <code>ua0lnjehd #217</code> mit <code>hdctrld</code>/<code>hdplayer</code> und proprietären DeCypher-Treibern der Original-Hardware). Vollständige Liste aller Programme, Lizenzen, Quellen und Prüfsummen siehe <code>LIZENZEN-UND-QUELLEN.md</code> im Repository <code>https://github.com/torsten-liermann/theovdr</code>.</p>
+    </div>
+  </div>
+
+  <footer>
+    <span>Bitte diese Anleitung zusammen mit dem Begleitblatt „Lizenzen &amp; Quellen“ aufbewahren bzw. weitergeben.</span>
+    <span>Seite 2 / 2</span>
+  </footer>
+</section>
+
+</body>
+</html>

@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0D1B26">
+  <title>{{BRAND_NAME_VERSION}} · TV &amp; Programm</title>
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 28 20" fill="none" aria-hidden="true">
+        <path d="M1 11h5l3-8 4 14 4-10 3 4h7" stroke="#C0EE69" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span title="{{BRAND_SUBTITLE}}">{{BRAND_NAME_VERSION}}</span>
+    </div>
+    <div class="topbar-right">
+      <a class="pill" href="/">Fernbedienung</a>
+      <button id="pairToggleBtn" type="button" class="pill">Nur ansehen · Koppeln</button>
+      <span id="vdrStatePill" class="pill">VDR …</span>
+      <span id="headerClock" class="clock">--:--</span>
+    </div>
+  </header>
+
+  <nav class="navtabs" aria-label="Bereiche">
+    <button type="button" data-tab="epg" class="active">Programm</button>
+    <button type="button" data-tab="channels">Sender</button>
+    <button type="button" data-tab="timers">Timer</button>
+    <button type="button" data-tab="searchtimers">Suchtimer</button>
+    <button type="button" data-tab="recordings">Aufnahmen</button>
+    <button type="button" data-tab="nas">NAS</button>
+    <button type="button" data-tab="status">Status</button>
+  </nav>
+
+  <main>
+    <div id="globalBanner" class="banner" hidden></div>
+
+    <!-- Webplayer (Live TV, Radio, Aufnahmen über streamdev, Vollbild Android) -->
+    <section id="playerStage" class="player-stage" hidden>
+      <div class="player-head">
+        <div>
+          <div id="playerTitle" class="player-title">Wiedergabe</div>
+          <div id="playerMeta" class="player-meta">streamdev · fMP4-HLS</div>
+        </div>
+        <div class="row-actions">
+          <button id="fullscreenBtn" type="button">Vollbild</button>
+          <button id="stopPlayerBtn" type="button" class="danger">Beenden</button>
+        </div>
+      </div>
+      <div id="videoWrap" class="player-media">
+        <video id="videoEl" controls playsinline autoplay></video>
+      </div>
+      <div id="radioWrap" class="radio-card" hidden>
+        <div class="badge lime">DVB-Radio</div>
+        <div id="radioName" class="row-title"></div>
+        <audio id="audioEl" controls autoplay></audio>
+      </div>
+      <div id="recSeekBarWrap" class="rec-seek-bar" hidden>
+        <button id="seekBackBtn" type="button">−30 s</button>
+        <input id="recSeekRange" type="range" min="0" max="0" step="1" value="0" aria-label="Position in der Aufnahme">
+        <button id="seekFwdBtn" type="button">+30 s</button>
+        <span id="recSeekTime" class="rec-seek-time">00:00 / 00:00</span>
+      </div>
+      <div class="player-bar">
+        <span id="playerStatus" class="row-sub">Bereit</span>
+        <div class="row-actions">
+          <button id="saveResumeBtn" type="button" hidden>Position für TV &amp; Browser speichern</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 1: PROGRAMM (Desktop Matrix im tvguide-Stil + Handy Jetzt/Danach + Suche) -->
+    <section id="tab-epg">
+      <div class="toolbar">
+        <input id="epgSearchInput" type="search" placeholder="Programm durchsuchen (Titel, Untertitel, Beschreibung) …" aria-label="Programm durchsuchen">
+        <button id="epgSearchBtn" type="button" class="primary">Suchen</button>
+        <button id="epgSearchClear" type="button" hidden>Zurück</button>
+      </div>
+      <div id="epgGroups" class="group-chips"></div>
+
+      <div id="epgSearchResults" class="list" hidden></div>
+
+      <!-- Desktop/Tablet Matrix (ab 768px) -->
+      <div id="epgMatrixWrap" class="epg-matrix-wrap">
+        <div class="epg-matrix-head">
+          <h2 id="matrixHeading">Programm</h2>
+          <span id="matrixRange" class="row-sub"></span>
+        </div>
+        <div class="matrix-ruler">
+          <span>Sender</span>
+          <div id="matrixRulerTrack" class="ruler-track"></div>
+        </div>
+        <div id="matrixGrid" class="matrix-grid"></div>
+
+        <div id="matrixDetail" class="matrix-detail">
+          <div class="matrix-detail-head">
+            <span id="detTitle" class="matrix-detail-title">Sendung wählen</span>
+            <span id="detTime" class="matrix-detail-time"></span>
+            <span id="detSub" class="matrix-detail-sub"></span>
+          </div>
+          <p id="detDesc" class="matrix-detail-desc"></p>
+          <div class="color-keys">
+            <button id="ckRed" type="button" class="ckey"><span class="dot red"></span><span id="ckRedLabel">Aufnehmen</span></button>
+            <button id="ckGreen" type="button" class="ckey"><span class="dot green"></span><span>Früher</span></button>
+            <button id="ckYellow" type="button" class="ckey"><span class="dot yellow"></span><span>Später</span></button>
+            <button id="ckBlue" type="button" class="ckey"><span class="dot blue"></span><span>20:15</span></button>
+            <button id="detWatchBtn" type="button" class="primary">▶ Ansehen</button>
+            <button id="detTuneBtn" type="button">Am TV einschalten</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Handy-Ansicht (< 768px): Liste mit Jetzt & Danach -->
+      <div id="epgMobileList" class="epg-mobile-list"></div>
+    </section>
+
+    <!-- TAB 2: SENDERLISTE -->
+    <section id="tab-channels" hidden>
+      <div class="toolbar">
+        <input id="channelFilter" type="search" placeholder="Sender filtern …" aria-label="Sender filtern">
+        <a class="pill" href="/tv.m3u">Senderliste (M3U)</a>
+      </div>
+      <div id="channelGroups" class="group-chips"></div>
+      <div id="channelsList" class="list"></div>
+    </section>
+
+    <!-- TAB 3: TIMER -->
+    <section id="tab-timers" hidden>
+      <div class="card mb-12">
+        <h3>Neuer Timer (VDR)</h3>
+        <div class="form-grid">
+          <div class="field"><label for="tChannel">Sender</label><select id="tChannel"></select></div>
+          <div class="field"><label for="tTitle">Titel</label><input id="tTitle" type="text" placeholder="Sendungstitel"></div>
+          <div class="field"><label for="tDay">Tag</label><input id="tDay" type="date"></div>
+          <div class="field"><label for="tStart">Start (HH:MM)</label><input id="tStart" type="time" value="20:15"></div>
+          <div class="field"><label for="tStop">Ende (HH:MM)</label><input id="tStop" type="time" value="21:45"></div>
+        </div>
+        <button id="createTimerBtn" type="button" class="primary">Timer anlegen</button>
+      </div>
+      <div id="timersList" class="list"></div>
+    </section>
+
+    <!-- TAB 4: SUCHTIMER (epgsearch) -->
+    <section id="tab-searchtimers" hidden>
+      <div class="card mb-12">
+        <h3>Neuer Suchtimer (epgsearch)</h3>
+        <div class="form-grid">
+          <div class="field"><label for="stQuery">Suchbegriff</label><input id="stQuery" type="text" placeholder="z. B. Tatort"></div>
+          <div class="field"><label for="stMode">Trefferart</label>
+            <select id="stMode">
+              <option value="0">Enthält</option>
+              <option value="3">Genauer Titel</option>
+              <option value="1">Alle Wörter</option>
+            </select>
+          </div>
+          <div class="field"><label for="stDir">Ordner (optional)</label><input id="stDir" type="text" placeholder="Krimi"></div>
+          <div class="field"><label for="stBefore">Vorlauf (Min.)</label><input id="stBefore" type="number" value="2" min="0" max="60"></div>
+          <div class="field"><label for="stAfter">Nachlauf (Min.)</label><input id="stAfter" type="number" value="10" min="0" max="90"></div>
+        </div>
+        <div class="row-actions">
+          <button id="createSearchTimerBtn" type="button" class="primary">Suchtimer speichern</button>
+          <button id="previewSearchTimerBtn" type="button">Treffer prüfen</button>
+        </div>
+        <div id="stPreviewBox" class="list mt-10" hidden></div>
+      </div>
+      <div id="searchTimersList" class="list"></div>
+    </section>
+
+    <!-- TAB 5: AUFNAHMEN -->
+    <section id="tab-recordings" hidden>
+      <div class="toolbar">
+        <input id="recFilter" type="search" placeholder="Aufnahmen filtern …" aria-label="Aufnahmen filtern">
+        <button id="recRefreshBtn" type="button">Aktualisieren</button>
+      </div>
+      <div id="recordingsList" class="list"></div>
+    </section>
+
+    <!-- TAB 6: NAS (SMB 3.1.1 & NFS 4.1 ohne Tastatur an der Box) -->
+    <section id="tab-nas" hidden>
+      <div class="card mb-12">
+        <h3>Netzarchiv einrichten (SMB 3.1.1 / NFS 4.1)</h3>
+        <p id="nasStatusLine" class="row-sub">Status wird geladen …</p>
+        <div class="form-grid">
+          <div class="field">
+            <label for="nasProto">Protokoll</label>
+            <select id="nasProto">
+              <option value="smb">SMB 3.1.1 (verschlüsselt)</option>
+              <option value="nfs">NFS 4.1</option>
+            </select>
+          </div>
+          <div class="field"><label for="nasAddr">NAS-IPv4 (Heimnetz)</label><input id="nasAddr" type="text" placeholder="192.168.1.10"></div>
+          <div class="field"><label for="nasShare">Freigabe / Exportpfad</label><input id="nasShare" type="text" placeholder="Aufnahmen oder /export/reelbox"></div>
+          <div class="field" id="nasUserField"><label for="nasUser">Benutzername</label><input id="nasUser" type="text" autocomplete="username"></div>
+          <div class="field" id="nasPassField"><label for="nasPass">Kennwort (wird nie angezeigt oder protokolliert)</label><input id="nasPass" type="password" autocomplete="current-password"></div>
+        </div>
+        <div class="row-actions">
+          <button id="nasCheckBtn" type="button" class="primary">1. Freigabe prüfen</button>
+          <button id="nasActivateBtn" type="button" disabled>2. Netzarchiv aktivieren</button>
+          <button id="nasLocalBtn" type="button" class="danger">Zurück zu lokalem Archiv</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 7: STATUS / FEHLERSUCHE -->
+    <section id="tab-status" hidden>
+      <div id="statusGrid" class="card-grid"></div>
+    </section>
+  </main>
+
+  <!-- Kopplungsdialog -->
+  <dialog id="pairDialog">
+    <h3>Gerät koppeln</h3>
+    <p class="row-sub">Änderungen an Sendern, Timern, Suchtimern, Aufnahmen oder NAS erfordern eine Kopplung mit der ReelBox.</p>
+    <div id="pairDialogForm">
+      <div class="field mb-10">
+        <label for="dlgPin">6-stelliger Code vom Fernseher</label>
+        <input id="dlgPin" type="text" inputmode="numeric" maxlength="6" placeholder="123456">
+      </div>
+      <div class="row-actions">
+        <button id="dlgPairBtn" type="button" class="primary">Koppeln</button>
+        <button id="dlgShowTvBtn" type="button">Code am TV anzeigen</button>
+        <button id="dlgCloseBtn" type="button">Schließen</button>
+      </div>
+    </div>
+    <div id="pairDialogActive" hidden>
+      <p class="row-sub">Dieses Gerät ist gekoppelt. Weiteres Handy per QR-Code koppeln:</p>
+      <div class="qr-box">
+        <img id="dlgQrImg" alt="Kopplungs-QR-Code">
+      </div>
+      <div class="row-actions mt-12">
+        <button id="dlgUnpairBtn" type="button" class="danger">Kopplung trennen</button>
+        <button id="dlgCloseBtn2" type="button">Schließen</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Schnittmarken- & Umbenennen-Dialog -->
+  <dialog id="recDialog">
+    <h3 id="recDlgTitle">Aufnahme bearbeiten</h3>
+    <div id="recDlgBody"></div>
+    <div class="row-actions mt-12">
+      <button id="recDlgClose" type="button">Schließen</button>
+    </div>
+  </dialog>
+
+  <!-- Sicherheitsabfrage (laufende Aufnahme / vorhandene Schnittfassung) -->
+  <dialog id="confirmDialog">
+    <h3 id="confirmDlgTitle">Bitte bestätigen</h3>
+    <p id="confirmDlgMsg" class="row-sub"></p>
+    <div class="row-actions mt-12">
+      <button id="confirmDlgYes" type="button" class="danger">Ja, ausführen</button>
+      <button id="confirmDlgNo" type="button">Abbrechen</button>
+    </div>
+  </dialog>
+
+  <script src="/tv.js"></script>
+</body>
+</html>

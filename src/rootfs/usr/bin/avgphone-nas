@@ -1,0 +1,47 @@
+#!/bin/sh
+# Privilegierter NAS-Mount-Helfer (root) für SMB 3.1.1 und NFS 4.1.
+# Nimmt Aufträge über /run/avg-nas.sock entgegen; protokolliert nie Kennwörter.
+# Läuft nach dem VDR-Start mit niedrigerer Priorität und begrenztem Speicher.
+set -u
+
+export TZ="CET-1CEST,M3.5.0/2,M10.5.0/3"
+export LANG="de_DE.UTF-8"
+export GOMEMLIMIT="${AVG_NAS_MEMLIMIT:-32MiB}"
+export GOGC=50
+export GOMAXPROCS=1
+
+mkdir -p /run /run/log
+
+# Fernsehen startet zuerst (kurzes Warten auf VDR-Hauptschleife, max. 10 s)
+waited=0
+while [ ! -f /run/vdr.shutdown ] && [ "$waited" -lt 40 ]; do
+    [ -r /run/vdr/main.beat ] && break
+    usleep 250000 2>/dev/null || sleep 1
+    waited=$((waited + 1))
+done
+
+renice 10 $$ >/dev/null 2>&1 || :
+ionice -c 3 -p $$ >/dev/null 2>&1 || :
+
+VIDEO_DIR=$(cat /run/vdr.video_dir 2>/dev/null || echo "/run/vdr/video")
+STORAGE_MODE=$(cat /run/storage.mode 2>/dev/null || echo "ram-fallback")
+NAS_PLAN_DIR="/run/avgphone/nas"
+NAS_SECRET="/run/avgphone/.avg-smb"
+if [ "$STORAGE_MODE" = "hdd" ] && [ -d /aufnahme/vdr ] && grep -q ' /aufnahme ext4 rw,' /proc/mounts 2>/dev/null; then
+    NAS_PLAN_DIR="/aufnahme/vdr/nas"
+    NAS_SECRET="/aufnahme/vdr/nas/.avg-smb"
+    mkdir -p "$NAS_PLAN_DIR"
+    chmod 0755 "$NAS_PLAN_DIR"
+else
+    mkdir -p "$NAS_PLAN_DIR"
+    chmod 0750 "$NAS_PLAN_DIR"
+fi
+
+exec /usr/bin/avgphone \
+    --nas \
+    --svdrp 127.0.0.1:26419 \
+    --nas-socket /run/avg-nas.sock \
+    --nas-plan-dir "$NAS_PLAN_DIR" \
+    --nas-secret "$NAS_SECRET" \
+    --nas-mount-dir "$VIDEO_DIR/NAS" \
+    >>/run/log/avgphone-nas.log 2>&1

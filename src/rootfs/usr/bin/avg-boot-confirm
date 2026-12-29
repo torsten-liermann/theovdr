@@ -1,0 +1,731 @@
+#!/bin/sh
+# Gesundheitspruefung und Boot-Bestaetigung (avg-boot-confirm, Review 5 Befunde 2, 3 & 4).
+#
+# Zwei getrennte Betriebsarten:
+#   A. Alltag (bereits bestaetigtes System, /run/boot.pending == 0):
+#      Keine Bildpflicht mehr! Die Totmannschaltung haengt ausschliesslich an PID 1
+#      (avg-watchdog) und einem laufenden VDR (check_vdr). Fehlendes Kabel/Signal,
+#      reiner Radiobetrieb oder leere Senderliste fuehren NIEMALS zum Neustart;
+#      ein Hinweis am Fernseher (SVDRP MESG) genuegt. Bei Gesundmeldung wird der
+#      Zaehler aufeinanderfolgender ungesunder Starts auf 0 zurueckgesetzt.
+#   B. Ersteinrichtung / Probebetrieb (/run/boot.pending == 1):
+#      Bestaetigung als dauerhafte Vorgabe (DEFAULT=vdr_a/vdr_b) erst nach:
+#        - mindestens 15 Minuten (900 s) gesundem Betrieb (Minutenproben alle 60 s),
+#        - laufendem Bild in JEDER Minutenprobe (ehd-ctl + reelbox state=healthy + pic=WxH/Radio),
+#        - hoechstens 1 Kartenstillstand nach dem Anlauf (stalls_after_start <= 1),
+#        - 0 VDR-Neustarts nach dem Anlauf,
+#        - und mindestens 1 sauberem Ausschalten oder Neustart dazwischen (clean_cycles >= 1).
+set -u
+
+VM=0
+sys_vendor=""
+if [ -r /sys/class/dmi/id/sys_vendor ]; then
+    sys_vendor=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)
+fi
+case "$sys_vendor" in
+    QEMU|AVG2LAB) VM=1 ;;
+esac
+
+REQUIRE_PIC=0
+if [ ! -r /run/mock_ehd.env ]; then
+    REQUIRE_PIC=1
+fi
+if [ -r /proc/cmdline ] && grep -qw 'avg\.bild_require_pic=1' /proc/cmdline 2>/dev/null; then
+    REQUIRE_PIC=1
+fi
+
+# Produktionsvorgaben (Review 5 Befund 3): 15 Minuten, 60-s-Minutenproben, Neustart dazwischen, max. 1 Stillstand
+CONFIRM_MIN_SEC=900
+CONFIRM_PROBE_SEC=60
+CONFIRM_REQUIRE_REBOOT=1
+CONFIRM_MAX_STALLS=1
+
+# Optionales Labor-Overlay (nie im Produktivabbild enthalten)
+if [ -r /run/confirm_lab.env ]; then
+    # shellcheck disable=SC1091
+    . /run/confirm_lab.env
+fi
+
+# Explizite Kernel-Kommandozeilenparameter (uebersteuern ggf. Labor-Overlay)
+if [ -r /proc/cmdline ]; then
+    cmdline_raw=" $(cat /proc/cmdline 2>/dev/null) "
+    v=$(printf '%s' "$cmdline_raw" | sed -n 's/.* avg\.confirm_min_sec=\([0-9][0-9]*\).*/\1/p')
+    [ -n "$v" ] && [ "$v" -ge 1 ] && CONFIRM_MIN_SEC="$v"
+    v=$(printf '%s' "$cmdline_raw" | sed -n 's/.* avg\.confirm_probe_sec=\([0-9][0-9]*\).*/\1/p')
+    [ -n "$v" ] && [ "$v" -ge 1 ] && CONFIRM_PROBE_SEC="$v"
+    v=$(printf '%s' "$cmdline_raw" | sed -n 's/.* avg\.confirm_require_reboot=\([01]\).*/\1/p')
+    [ -n "$v" ] && CONFIRM_REQUIRE_REBOOT="$v"
+    v=$(printf '%s' "$cmdline_raw" | sed -n 's/.* avg\.confirm_max_stalls=\([0-9][0-9]*\).*/\1/p')
+    [ -n "$v" ] && CONFIRM_MAX_STALLS="$v"
+fi
+
+mono_sec() {
+    awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s
+}
+
+stamp() {
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+    msg="[$up] avg-boot-confirm: $*"
+    printf '%s\n' "$msg"
+    if [ "$VM" = "1" ] && [ -c /dev/ttyS0 ]; then
+        printf '%s\r\n' "$msg" >/dev/ttyS0 2>/dev/null || :
+    fi
+    printf '%s\n' "$msg" >>/run/log/boot.log 2>/dev/null || :
+    logger -t avg-boot-confirm "$*" 2>/dev/null || :
+}
+
+svdrp() {
+    printf '%s\r\nQUIT\r\n' "$1" | timeout 3 nc -w 2 127.0.0.1 26419 2>/dev/null | tr -d '\r'
+}
+
+save_p2_logs() {
+    if [ -x /usr/bin/avg-boot-log-save ]; then
+        /usr/bin/avg-boot-log-save "$1" >/dev/null 2>&1 || :
+    fi
+}
+
+current_channel_is_radio() {
+    cur_ch=$(svdrp "CHAN" | awk '/^250 / { print $2; exit }') || return 1
+    case "$cur_ch" in ''|*[!0-9]*) return 1 ;; esac
+    ch_line=$(svdrp "LSTC $cur_ch" | awk '/^250 / { sub(/^250 [0-9]+ /, ""); print; exit }') || return 1
+    [ -n "$ch_line" ] || return 1
+    vpid=$(printf '%s\n' "$ch_line" | awk -F: '{ print $6 }')
+    [ "$vpid" = "0" ] || [ -z "$vpid" ]
+}
+
+BILD_DETAIL="init"
+LAST_STALLS=0
+check_bild() {
+    if [ -r /run/avg.network_only ] && [ "$(cat /run/avg.network_only 2>/dev/null)" = "1" ]; then
+        BILD_DETAIL="network-only-ok"
+        return 0
+    fi
+    # Waehrend des parallelen eHD-Starts (~20s) BAR1 nicht beruehren und nie vorzeitig bestaetigen!
+    if [ -f /run/ehd.booting ]; then
+        BILD_DETAIL="ehd-booting"
+        return 1
+    fi
+
+    if [ -r /run/mock_ehd.env ]; then
+        ehd_out=$(sh -c '. /run/mock_ehd.env && timeout 3 /usr/bin/ehd-ctl status' 2>/dev/null) || {
+            BILD_DETAIL="ehd-status-err"
+            return 1
+        }
+    else
+        ehd_out=$(timeout 4 /usr/bin/ehd-ctl status 2>/dev/null) || {
+            BILD_DETAIL="ehd-status-err"
+            return 1
+        }
+    fi
+
+    case "$ehd_out" in
+        *"hdc=1"*"hdp=1"*) ;;
+        *)
+            BILD_DETAIL="ehd-not-ready"
+            return 1
+            ;;
+    esac
+    case "$ehd_out" in
+        *"shutdown=1"*)
+            BILD_DETAIL="ehd-shutdown"
+            return 1
+            ;;
+    esac
+
+    rb_out=$(svdrp "PLUG reelbox STATUS") || {
+        BILD_DETAIL="reelbox-no-svdrp"
+        return 1
+    }
+    st_num=$(printf '%s\n' "$rb_out" | sed -n 's/.*stalls=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+    case "$st_num" in ''|*[!0-9]*) ;; *) LAST_STALLS="$st_num" ;; esac
+
+    case "$rb_out" in
+        *"state=healthy"*) ;;
+        *"state=attaching"*)
+            BILD_DETAIL="reelbox-attaching"
+            return 1
+            ;;
+        *)
+            BILD_DETAIL="reelbox-unhealthy"
+            return 1
+            ;;
+    esac
+
+    if [ "$REQUIRE_PIC" = "1" ]; then
+        if printf '%s\n' "$ehd_out" | grep -qE 'pic=[1-9][0-9]*x[1-9][0-9]*'; then
+            BILD_DETAIL="picture-ok"
+            return 0
+        fi
+        if current_channel_is_radio; then
+            BILD_DETAIL="radio-ok"
+            return 0
+        fi
+        BILD_DETAIL="waiting-picture"
+        return 1
+    fi
+
+    BILD_DETAIL="mock-healthy"
+    return 0
+}
+
+check_vdr() {
+    [ -r /run/vdr/vdr.pid ] || return 1
+    vpid=$(cat /run/vdr/vdr.pid) || return 1
+    [ -n "$vpid" ] && kill -0 "$vpid" 2>/dev/null || return 1
+    plugs=$(svdrp "PLUG") || return 1
+    printf '%s\n' "$plugs" | grep -q '^214' || return 1
+    req_plugs="reelbox mcli skinavg tvguide avgweb avgsetup epgsearch osdteletext femon streamdev-server"
+    if [ -r /run/avg.network_only ] && [ "$(cat /run/avg.network_only 2>/dev/null)" = "1" ]; then
+        req_plugs="mcli skinavg tvguide avgweb avgsetup epgsearch osdteletext femon streamdev-server"
+    fi
+    for req in $req_plugs; do
+        printf '%s\n' "$plugs" | grep -qE "^214[- ]$req " || return 1
+    done
+    return 0
+}
+
+check_empfang() {
+    [ -r /run/net.nc ] || return 1
+    nc_nic=$(cat /run/net.nc) || return 1
+    [ -n "$nc_nic" ] || return 1
+    if_out=$(svdrp "PLUG mcli IFACE") || return 1
+    case "$if_out" in
+        *"iface=${nc_nic} "*) ;;
+        *) return 1 ;;
+    esac
+    case "$if_out" in
+        *"tuners="[1-9]*) return 0 ;;
+    esac
+    tc_out=$(svdrp "PLUG mcli GETTC") || return 1
+    t_sum=$(printf '%s\n' "$tc_out" | awk '/^(215|900)[- ]/ { sub(/^(215|900)[- ]/, ""); print }' | awk -F= '/^DVB_.*_DEVICES=/ { s += ($2 + 0) } END { print s + 0 }')
+    [ "${t_sum:-0}" -ge 1 ]
+}
+
+check_archiv() {
+    [ -r /run/storage.mode ] && [ "$(cat /run/storage.mode)" = "hdd" ] || return 1
+    [ -r /run/migrate.ok ] && [ "$(cat /run/migrate.ok)" = "1" ] || return 1
+    grep -q ' /aufnahme ext4 rw,' /proc/mounts || return 1
+    if [ -d /aufnahme/video ]; then
+        grep -q ' /run/archiv-378-ro/video .*[, ]ro[, ]' /proc/mounts || return 1
+    fi
+    [ -r /run/vdr.active_cfg_dir ] && [ "$(cat /run/vdr.active_cfg_dir)" = "/aufnahme/vdr" ] || return 1
+    [ -r /run/vdr.active_video_dir ] && [ "$(cat /run/vdr.active_video_dir)" = "/aufnahme/vdr-video" ] || return 1
+    return 0
+}
+
+check_heimnetz_live() {
+    [ -r /run/net.lan ] && [ -r /run/avg.address ] || return 1
+    lan_nic=$(cat /run/net.lan) || return 1
+    lan_cidr=$(cat /run/avg.address) || return 1
+    [ -n "$lan_nic" ] && [ -n "$lan_cidr" ] || return 1
+    ip -4 addr show dev "$lan_nic" 2>/dev/null | awk -v a="$lan_cidr" '$1=="inet" && $2==a{f=1} END{exit !f}'
+}
+
+record_lan_seen_if_rw() {
+    if [ -d /aufnahme/vdr ] && grep -q ' /aufnahme ext4 rw,' /proc/mounts; then
+        if [ ! -f /aufnahme/vdr/.lan-seen-ok ]; then
+            if ! printf '%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >/aufnahme/vdr/.lan-seen-ok.tmp || \
+               ! sync || \
+               ! mv -f /aufnahme/vdr/.lan-seen-ok.tmp /aufnahme/vdr/.lan-seen-ok || \
+               ! sync; then
+                stamp "WARNUNG: Konnte /aufnahme/vdr/.lan-seen-ok nicht sichern"
+            fi
+        fi
+    fi
+}
+
+LAN_MODE="none"
+check_heimnetz_ok() {
+    if check_heimnetz_live; then
+        record_lan_seen_if_rw
+        LAN_MODE="live"
+        return 0
+    fi
+    if [ -f /aufnahme/vdr/.lan-seen-ok ]; then
+        LAN_MODE="previously-seen"
+        return 0
+    fi
+    if [ -r /run/net.nc ]; then
+        nc_nic=$(cat /run/net.nc)
+        if [ -n "$nc_nic" ]; then
+            up_s=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
+            if [ "$up_s" -ge 12 ]; then
+                other_with_carrier=0
+                for p in /sys/class/net/eth* /sys/class/net/en*; do
+                    [ -d "$p" ] || continue
+                    dev=${p##*/}
+                    [ "$dev" = "$nc_nic" ] && continue
+                    car=0
+                    if [ -r "$p/carrier" ]; then
+                        car=$(cat "$p/carrier" 2>/dev/null || echo 0)
+                    fi
+                    if [ "$car" = "1" ]; then
+                        other_with_carrier=1
+                        break
+                    fi
+                done
+                if [ "$other_with_carrier" = "0" ]; then
+                    LAN_MODE="no-cable"
+                    return 0
+                fi
+            fi
+        fi
+    fi
+    LAN_MODE="waiting-lan"
+    return 1
+}
+
+disk_of_part() {
+    p_base=${1##*/}
+    for sys in /sys/block/*; do
+        [ -d "$sys/$p_base" ] && { echo "${sys##*/}"; return 0; }
+    done
+    return 1
+}
+
+reset_unhealthy_streak() {
+    slot="$1"
+    if [ -d /aufnahme/vdr ] && grep -q ' /aufnahme ext4 rw,' /proc/mounts 2>/dev/null; then
+        hfile="/aufnahme/vdr/boot-health.state"
+        {
+            printf 'slot=%s\n' "${slot:-none}"
+            printf 'unhealthy_streak=0\n'
+            printf 'updated=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo ?)"
+        } >"${hfile}.tmp.$$" 2>/dev/null && sync && mv -f "${hfile}.tmp.$$" "$hfile" && sync || rm -f "${hfile}.tmp.$$" 2>/dev/null || :
+    fi
+}
+
+PROBE_FILE="/aufnahme/vdr/boot-probe.state"
+P_HEALTHY_SEC=0
+P_GOOD_PROBES=0
+P_PREV_STALLS=0
+P_CLEAN_CYCLES=0
+P_DISQUALIFIED=0
+P_DISQ_REASON="none"
+P_COMMITTED=0
+
+load_probe_state() {
+    slot="$1"
+    P_HEALTHY_SEC=0
+    P_GOOD_PROBES=0
+    P_PREV_STALLS=0
+    P_CLEAN_CYCLES=0
+    P_DISQUALIFIED=0
+    P_DISQ_REASON="none"
+    P_COMMITTED=0
+    if [ -f "$PROBE_FILE" ] && [ ! -L "$PROBE_FILE" ]; then
+        pslot=$(awk -F= '$1=="slot"{print $2}' "$PROBE_FILE" 2>/dev/null | tr -d '\r\n')
+        if [ "$pslot" = "$slot" ]; then
+            P_HEALTHY_SEC=$(awk -F= '$1=="healthy_sec"{print $2}' "$PROBE_FILE" 2>/dev/null | tr -d '\r\n')
+            P_GOOD_PROBES=$(awk -F= '$1=="good_probes"{print $2}' "$PROBE_FILE" 2>/dev/null | tr -d '\r\n')
+            P_PREV_STALLS=$(awk -F= '$1=="stalls_after_start"{print $2}' "$PROBE_FILE" 2>/dev/null | tr -d '\r\n')
+            P_CLEAN_CYCLES=$(awk -F= '$1=="clean_cycles"{print $2}' "$PROBE_FILE" 2>/dev/null | tr -d '\r\n')
+            P_DISQUALIFIED=$(awk -F= '$1=="disqualified"{print $2}' "$PROBE_FILE" 2>/dev/null | tr -d '\r\n')
+            P_DISQ_REASON=$(awk -F= '$1=="disqualify_reason"{print $2}' "$PROBE_FILE" 2>/dev/null | tr -d '\r\n')
+            P_COMMITTED=$(awk -F= '$1=="committed"{print $2}' "$PROBE_FILE" 2>/dev/null | tr -d '\r\n')
+        fi
+    fi
+    case "$P_HEALTHY_SEC" in ''|*[!0-9]*) P_HEALTHY_SEC=0 ;; esac
+    case "$P_GOOD_PROBES" in ''|*[!0-9]*) P_GOOD_PROBES=0 ;; esac
+    case "$P_PREV_STALLS" in ''|*[!0-9]*) P_PREV_STALLS=0 ;; esac
+    case "$P_CLEAN_CYCLES" in ''|*[!0-9]*) P_CLEAN_CYCLES=0 ;; esac
+    case "$P_DISQUALIFIED" in 0|1) ;; *) P_DISQUALIFIED=0 ;; esac
+    [ -z "$P_DISQ_REASON" ] && P_DISQ_REASON="none"
+    case "$P_COMMITTED" in 0|1) ;; *) P_COMMITTED=0 ;; esac
+}
+
+save_probe_state() {
+    slot="$1"
+    cur_stalls_total="$2"
+    if [ -d /aufnahme/vdr ] && grep -q ' /aufnahme ext4 rw,' /proc/mounts 2>/dev/null; then
+        {
+            printf 'slot=%s\n' "$slot"
+            printf 'healthy_sec=%d\n' "$P_HEALTHY_SEC"
+            printf 'good_probes=%d\n' "$P_GOOD_PROBES"
+            printf 'stalls_after_start=%d\n' "$cur_stalls_total"
+            printf 'clean_cycles=%d\n' "$P_CLEAN_CYCLES"
+            printf 'disqualified=%d\n' "$P_DISQUALIFIED"
+            printf 'disqualify_reason=%s\n' "$P_DISQ_REASON"
+            printf 'committed=%d\n' "$P_COMMITTED"
+            printf 'updated=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo ?)"
+        } >"${PROBE_FILE}.tmp.$$" 2>/dev/null && sync && mv -f "${PROBE_FILE}.tmp.$$" "$PROBE_FILE" && sync || rm -f "${PROBE_FILE}.tmp.$$" 2>/dev/null || :
+    fi
+}
+
+commit_boot_default() {
+    slot="$1"
+    bdev=""
+    [ -r /run/boot.dev ] && bdev=$(cat /run/boot.dev)
+    if [ -z "$bdev" ] || [ ! -b "$bdev" ]; then
+        stamp "FEHLER: Startpartition fuer Boot-Bestaetigung nicht bekannt"
+        return 1
+    fi
+    if ! bdisk=$(disk_of_part "$bdev") || [ -z "$bdisk" ]; then
+        stamp "FEHLER: Startlaufwerk fuer $bdev nicht ermittelbar"
+        return 1
+    fi
+    if ! blockdev --setrw "/dev/$bdisk"; then
+        stamp "FEHLER: blockdev --setrw /dev/$bdisk fehlgeschlagen"
+        return 1
+    fi
+    if ! blockdev --setrw "$bdev"; then
+        stamp "FEHLER: blockdev --setrw $bdev fehlgeschlagen"
+        return 1
+    fi
+
+    if [ ! -x /usr/sbin/fsck.fat ]; then
+        stamp "FEHLER: /usr/sbin/fsck.fat fehlt"
+        if ! blockdev --setro "$bdev"; then
+            stamp "FEHLER: blockdev --setro $bdev fehlgeschlagen"
+        fi
+        return 1
+    fi
+    fat_rc=0
+    timeout -k 5 30 /usr/sbin/fsck.fat -a "$bdev" >/run/log/fsck-boot.log 2>&1 || fat_rc=$?
+    case "$fat_rc" in
+        0|1) ;;
+        *)
+            stamp "FEHLER: fsck.fat -a $bdev fehlgeschlagen (rc=$fat_rc)"
+            if ! blockdev --setro "$bdev"; then
+                stamp "FEHLER: blockdev --setro $bdev fehlgeschlagen"
+            fi
+            return 1
+            ;;
+    esac
+
+    if ! mkdir -p /run/boot-commit; then
+        if ! blockdev --setro "$bdev"; then
+            stamp "FEHLER: blockdev --setro $bdev fehlgeschlagen"
+        fi
+        return 1
+    fi
+    if ! mount -t vfat -o rw,sync,dirsync,codepage=437,iocharset=iso8859-1,nosuid,nodev,noexec "$bdev" /run/boot-commit; then
+        stamp "FEHLER: Konnte $bdev nicht beschreibbar einhaengen"
+        if ! blockdev --setro "$bdev"; then
+            stamp "FEHLER: blockdev --setro $bdev fehlgeschlagen"
+        fi
+        return 1
+    fi
+
+    ok=0
+    boot_status_out=""
+    stamp "WRITE_STEP=CONFIRM_SET_DEFAULT slot=$slot"
+    if timeout -k 5 30 /usr/bin/avg-bootctl set-default /run/boot-commit "$slot" 2>>/run/log/boot-confirm.log; then
+        ld_file="/run/boot-commit/ldlinux.sys"
+        [ -f /run/boot-commit/LDLINUX.SYS ] && ld_file="/run/boot-commit/LDLINUX.SYS"
+        stamp "WRITE_STEP=CONFIRM_CLEAR_ADV slot=$slot"
+        if timeout -k 5 30 /usr/bin/avg-bootctl clear-once "$ld_file" 2>>/run/log/boot-confirm.log; then
+            if st=$(timeout -k 5 30 /usr/bin/avg-bootctl status /run/boot-commit 2>>/run/log/boot-confirm.log); then
+                if printf '%s\n' "$st" | grep -q "^default=${slot}$" && printf '%s\n' "$st" | grep -q "^once=none$"; then
+                    boot_status_out="$st"
+                    ok=1
+                fi
+            fi
+        fi
+    fi
+
+    if ! sync; then
+        stamp "FEHLER: sync nach Boot-Bestaetigung fehlgeschlagen"
+        ok=0
+    fi
+    if ! umount /run/boot-commit; then
+        stamp "FEHLER: umount /run/boot-commit fehlgeschlagen"
+        ok=0
+    fi
+    if ! blockdev --flushbufs "$bdev"; then
+        stamp "FEHLER: blockdev --flushbufs $bdev fehlgeschlagen"
+        ok=0
+    fi
+    if ! blockdev --setro "$bdev"; then
+        stamp "FEHLER: blockdev --setro $bdev fehlgeschlagen"
+        ok=0
+    fi
+
+    if [ "$ok" = "1" ]; then
+        if [ -n "$boot_status_out" ]; then
+            write_boot_status "$boot_status_out" || :
+        fi
+        printf '%s\n' "$slot" >/run/boot.committed
+        printf '0\n' >/run/boot.pending
+        if [ -d /aufnahme/vdr ] && grep -q ' /aufnahme ext4 rw,' /proc/mounts; then
+            commit_line="$(date -u '+%Y-%m-%dT%H:%M:%SZ') slot=${slot} lan_mode=${LAN_MODE} bild=${BILD_DETAIL} healthy_sec=${P_HEALTHY_SEC} probes=${P_GOOD_PROBES} clean_cycles=${P_CLEAN_CYCLES} committed"
+            if ! { [ -f /aufnahme/vdr/boot-commit.log ] && tail -n 199 /aufnahme/vdr/boot-commit.log || :; printf '%s\n' "$commit_line"; } >/aufnahme/vdr/boot-commit.log.tmp || \
+               ! sync || \
+               ! mv -f /aufnahme/vdr/boot-commit.log.tmp /aufnahme/vdr/boot-commit.log || \
+               ! sync; then
+                rm -f /aufnahme/vdr/boot-commit.log.tmp 2>/dev/null || :
+                stamp "WARNUNG: boot-commit.log konnte nicht atomar geschrieben werden"
+            fi
+        fi
+        stamp "Startpartition bestaetigt: DEFAULT=$slot (Slot-Include aktiv, SYSLINUX.CFG unveraendert, ADV geloescht, sda1 wieder ro)"
+        svdrp "MESG Neues System ($slot) geprueft und als Vorgabe bestaetigt" >/dev/null 2>&1 || :
+        return 0
+    fi
+    stamp "FEHLER: Boot-Bestaetigung fuer $slot fehlgeschlagen – bleibt auf altem DEFAULT"
+    return 1
+}
+
+write_boot_status() {
+    printf '%s\n' "$1" >/run/boot.status.tmp.$$ && mv -f /run/boot.status.tmp.$$ /run/boot.status
+}
+
+write_health_status() {
+    b="$1"; v="$2"; e="$3"; a="$4"; n="$5"; st_tot="$6"
+    printf 'bild=%d\nbild_detail=%s\nvdr=%d\nempfang=%d\narchiv=%d\nheimnetz=%d\nheimnetz_mode=%s\npending=%s\nslot=%s\nhealthy_sec=%d\ngood_probes=%d\nclean_cycles=%d\nstalls_after_start=%d\ndisqualified=%d\n' \
+        "$b" "$BILD_DETAIL" "$v" "$e" "$a" "$n" "$LAN_MODE" "$PENDING" "${SLOT:-none}" \
+        "$P_HEALTHY_SEC" "$P_GOOD_PROBES" "$P_CLEAN_CYCLES" "$st_tot" "$P_DISQUALIFIED" \
+        >/run/health.status.tmp && mv -f /run/health.status.tmp /run/health.status
+}
+
+PENDING="0"
+SLOT=""
+[ -r /run/boot.pending ] && PENDING=$(cat /run/boot.pending)
+[ -r /run/boot.slot ] && SLOT=$(cat /run/boot.slot)
+stamp "gestartet (pending=$PENDING, slot=${SLOT:-none}, require_pic=$REQUIRE_PIC, min_sec=$CONFIRM_MIN_SEC, probe_sec=$CONFIRM_PROBE_SEC, req_reboot=$CONFIRM_REQUIRE_REBOOT, max_stalls=$CONFIRM_MAX_STALLS)"
+
+# =====================================================================
+# MODUS A: Alltag (bereits bestaetigtes System, pending == 0)
+# Review 5 Befund 2: KEINE Bildpflicht! Nur PID 1 (watchdog) + VDR!
+# Nach dem Setzen von /run/bestaetigt wird /run/health.status weiter
+# aufgefrischt, bis das erste Bild (bild=1) vorliegt (oder Frist ablaeuft).
+# =====================================================================
+if [ "$PENDING" != "1" ]; then
+    ALLTAG_WAIT_PIC_SEC=${AVG_ALLTAG_WAIT_PIC_SEC:-180}
+    streak=0
+    while :; do
+        [ -f /run/vdr.shutdown ] && exit 0
+        v=0; b=0; e=0; a=0; n=0
+        if check_vdr; then v=1; fi
+        if [ "$v" = "1" ]; then
+            if check_bild; then b=1; fi
+            if check_empfang; then e=1; fi
+            if check_archiv; then a=1; fi
+            if check_heimnetz_ok; then n=1; fi
+        fi
+        write_health_status "$b" "$v" "$e" "$a" "$n" 0
+
+        if [ "$v" = "1" ]; then
+            streak=$((streak + 1))
+            if [ "$streak" -ge 2 ]; then
+                : >/run/bestaetigt
+                reset_unhealthy_streak "$SLOT"
+                # Falls der 3.-Start-Rueckfall (378) vorsorglich scharf war, jetzt wieder auf aktuellen Slot stellen!
+                if [ -r /run/boot.fallback_378_armed ] && [ "$(cat /run/boot.fallback_378_armed 2>/dev/null || echo 0)" = "1" ] && [ -n "$SLOT" ]; then
+                    if commit_boot_default "$SLOT"; then
+                        rm -f /run/boot.fallback_378_armed 2>/dev/null || :
+                        stamp "Vorsorgliche 378-Vormerkung nach Gesundmeldung wieder auf $SLOT zurueckgestellt"
+                    fi
+                fi
+                write_health_status "$b" "$v" "$e" "$a" "$n" 0
+                # Hinweis am Fernseher, falls ohne Bild/Signal/Sender gestartet (kein Neustart!)
+                cfg_now=$(cat /run/vdr.active_cfg_dir 2>/dev/null || echo "/aufnahme/vdr")
+                osd_hint_sent=0
+                if [ ! -s "$cfg_now/channels.conf" ]; then
+                    svdrp "MESG Keine Senderliste - Betrieb laeuft weiter (kein Neustart)" >/dev/null 2>&1 || :
+                    osd_hint_sent=1
+                elif [ "$BILD_DETAIL" != "ehd-booting" ] && { [ "$b" = "0" ] || [ "$e" = "0" ]; }; then
+                    svdrp "MESG Kein TV-Bild oder Empfangssignal - Betrieb laeuft weiter (kein Neustart)" >/dev/null 2>&1 || :
+                    osd_hint_sent=1
+                fi
+                stamp "Alltag gesund (PID 1 + VDR ok, bild=$b[$BILD_DETAIL] empfang=$e archiv=$a heimnetz=$n[$LAN_MODE]) -> /run/bestaetigt gesetzt"
+                save_p2_logs "alltag-ok"
+
+                # Falls beim schnellen VDR-Start die eHD noch hochlaeuft (bild=0), /run/health.status
+                # nach dem ersten Bild auffrischen, ohne die Bestaetigung zu verzoegern.
+                if [ "$b" = "1" ] || [ "$ALLTAG_WAIT_PIC_SEC" -le 0 ]; then
+                    exit 0
+                fi
+
+                wait_start=$(mono_sec)
+                last_sig="$b:$BILD_DETAIL:$v:$e:$a:$n:$LAN_MODE"
+                while :; do
+                    [ -f /run/vdr.shutdown ] && exit 0
+                    elapsed=$(( $(mono_sec) - wait_start ))
+                    [ "$elapsed" -ge "$ALLTAG_WAIT_PIC_SEC" ] && break
+                    sleep 2
+                    [ -f /run/vdr.shutdown ] && exit 0
+                    v=0; b=0; e=0; a=0; n=0
+                    if check_vdr; then v=1; fi
+                    if [ "$v" = "1" ]; then
+                        if check_bild; then b=1; fi
+                        if check_empfang; then e=1; fi
+                        if check_archiv; then a=1; fi
+                        if check_heimnetz_ok; then n=1; fi
+                    fi
+                    cur_sig="$b:$BILD_DETAIL:$v:$e:$a:$n:$LAN_MODE"
+                    if [ "$cur_sig" != "$last_sig" ]; then
+                        write_health_status "$b" "$v" "$e" "$a" "$n" 0
+                        last_sig="$cur_sig"
+                    fi
+                    if [ "$b" = "1" ]; then
+                        write_health_status "$b" "$v" "$e" "$a" "$n" 0
+                        stamp "Alltag erstes Bild bestaetigt (bild=1[$BILD_DETAIL] vdr=$v empfang=$e archiv=$a heimnetz=$n[$LAN_MODE])"
+                        save_p2_logs "alltag-bild-ok"
+                        exit 0
+                    fi
+                    if [ "$osd_hint_sent" = "0" ] && [ "$BILD_DETAIL" != "ehd-booting" ] && [ "$elapsed" -ge 45 ]; then
+                        svdrp "MESG Kein TV-Bild oder Empfangssignal - Betrieb laeuft weiter (kein Neustart)" >/dev/null 2>&1 || :
+                        osd_hint_sent=1
+                    fi
+                done
+                write_health_status "$b" "$v" "$e" "$a" "$n" 0
+                save_p2_logs "alltag-wait-end"
+                exit 0
+            fi
+            sleep 0.5 2>/dev/null || sleep 1
+            continue
+        else
+            streak=0
+        fi
+        sleep 1
+    done
+fi
+
+# =====================================================================
+# MODUS B: Probebetrieb (pending == 1)
+# =====================================================================
+load_probe_state "${SLOT:-vdr_a}"
+
+# Kurzer Labormodus fuer bestehende Testsuiten (nur wenn explizit <=30s & req_reboot=0)
+SHORT_LAB_MODE=0
+if [ "$CONFIRM_MIN_SEC" -le 30 ] && [ "$CONFIRM_REQUIRE_REBOOT" = "0" ]; then
+    SHORT_LAB_MODE=1
+fi
+
+req_probes=$(( (CONFIRM_MIN_SEC + CONFIRM_PROBE_SEC - 1) / CONFIRM_PROBE_SEC ))
+[ "$req_probes" -lt 1 ] && req_probes=1
+
+streak=0
+last_bild_detail=""
+startup_done=0
+stalls_baseline=0
+vdr_pid_baseline=""
+last_probe_ts=0
+reboot_hint_sent=0
+
+while :; do
+    [ -f /run/vdr.shutdown ] && exit 0
+
+    b=0; v=0; e=0; a=0; n=0
+    if check_bild; then b=1; fi
+    if check_vdr; then v=1; fi
+    if check_empfang; then e=1; fi
+    if check_archiv; then a=1; fi
+    if check_heimnetz_ok; then n=1; fi
+
+    if [ "$BILD_DETAIL" != "$last_bild_detail" ]; then
+        stamp "Bildstatus: bild=$b ($BILD_DETAIL) vdr=$v empfang=$e archiv=$a heimnetz=$n($LAN_MODE)"
+        last_bild_detail="$BILD_DETAIL"
+    fi
+
+    cur_delta_stalls=0
+    if [ "$startup_done" = "1" ]; then
+        cur_delta_stalls=$((LAST_STALLS - stalls_baseline))
+        [ "$cur_delta_stalls" -lt 0 ] && cur_delta_stalls=0
+    fi
+    total_stalls=$((P_PREV_STALLS + cur_delta_stalls))
+
+    write_health_status "$b" "$v" "$e" "$a" "$n" "$total_stalls"
+
+    all_ok=0
+    [ "$b" = "1" ] && [ "$v" = "1" ] && [ "$e" = "1" ] && [ "$a" = "1" ] && [ "$n" = "1" ] && all_ok=1
+
+    # Phase 1: Anlauf abwarten (2 gute Pruefungen in Folge)
+    if [ "$startup_done" = "0" ]; then
+        if [ "$all_ok" = "1" ]; then
+            streak=$((streak + 1))
+            if [ "$streak" -ge 2 ]; then
+                startup_done=1
+                stalls_baseline=$LAST_STALLS
+                vdr_pid_baseline=$(cat /run/vdr/vdr.pid 2>/dev/null || echo "")
+                last_probe_ts=$(mono_sec)
+                if [ "$SHORT_LAB_MODE" = "0" ]; then
+                    # Totmannschaltung loesen, damit 15-Minuten-Probebetrieb nicht bei 600s abgebrochen wird
+                    : >/run/bestaetigt
+                    save_probe_state "${SLOT:-vdr_a}" "$P_PREV_STALLS"
+                    write_health_status "$b" "$v" "$e" "$a" "$n" "$P_PREV_STALLS"
+                    stamp "Probebetrieb gestartet (stalls_baseline=$stalls_baseline, vdr_pid=$vdr_pid_baseline, prev_sec=$P_HEALTHY_SEC, clean_cycles=$P_CLEAN_CYCLES)"
+                    save_p2_logs "probe-start"
+                else
+                    save_probe_state "${SLOT:-vdr_a}" "$P_PREV_STALLS"
+                    write_health_status "$b" "$v" "$e" "$a" "$n" "$P_PREV_STALLS"
+                fi
+            fi
+        else
+            streak=0
+        fi
+        sleep 2
+        continue
+    fi
+
+    # Phase 2: Ueberwachung nach dem Anlauf (VDR-Neustarts & Stillstaende zaehlen!)
+    cur_vdr_pid=$(cat /run/vdr/vdr.pid 2>/dev/null || echo "")
+    if [ -n "$vdr_pid_baseline" ] && [ -n "$cur_vdr_pid" ] && [ "$cur_vdr_pid" != "$vdr_pid_baseline" ]; then
+        P_DISQUALIFIED=1
+        P_DISQ_REASON="vdr-restarted"
+        save_probe_state "${SLOT:-vdr_a}" "$total_stalls"
+        write_health_status "$b" "$v" "$e" "$a" "$n" "$total_stalls"
+        stamp "DISQUALIFIZIERT: VDR-Neustart waehrend Probebetrieb (pid $vdr_pid_baseline -> $cur_vdr_pid) – bleibt auf bisheriger Vorgabe"
+        svdrp "MESG Neues System wegen VDR-Neustart nicht als Vorgabe bestaetigt" >/dev/null 2>&1 || :
+        save_p2_logs "probe-disqualified"
+        exit 0
+    fi
+
+    if [ "$total_stalls" -gt "$CONFIRM_MAX_STALLS" ]; then
+        P_DISQUALIFIED=1
+        P_DISQ_REASON="card-stalls-${total_stalls}"
+        save_probe_state "${SLOT:-vdr_a}" "$total_stalls"
+        write_health_status "$b" "$v" "$e" "$a" "$n" "$total_stalls"
+        stamp "DISQUALIFIZIERT: Zu viele Kartenstillstaende nach Anlauf ($total_stalls > $CONFIRM_MAX_STALLS) – bleibt auf bisheriger Vorgabe"
+        svdrp "MESG Neues System wegen wiederholter Kartenstillstaende nicht als Vorgabe bestaetigt" >/dev/null 2>&1 || :
+        save_p2_logs "probe-disqualified"
+        exit 0
+    fi
+
+    now_s=$(mono_sec)
+    if [ $((now_s - last_probe_ts)) -ge "$CONFIRM_PROBE_SEC" ]; then
+        last_probe_ts=$now_s
+        if [ "$all_ok" = "1" ]; then
+            P_HEALTHY_SEC=$((P_HEALTHY_SEC + CONFIRM_PROBE_SEC))
+            P_GOOD_PROBES=$((P_GOOD_PROBES + 1))
+            save_probe_state "${SLOT:-vdr_a}" "$total_stalls"
+            write_health_status "$b" "$v" "$e" "$a" "$n" "$total_stalls"
+            stamp "Minutenprobe #$P_GOOD_PROBES bestanden (healthy_sec=$P_HEALTHY_SEC/$CONFIRM_MIN_SEC, stalls=$total_stalls/$CONFIRM_MAX_STALLS, clean_cycles=$P_CLEAN_CYCLES, bild=$BILD_DETAIL)"
+            save_p2_logs "probe-${P_GOOD_PROBES}"
+        else
+            stamp "WARNUNG: Minutenprobe fehlgeschlagen (bild=$b[$BILD_DETAIL] vdr=$v empfang=$e archiv=$a heimnetz=$n) – Zaehler zurueckgesetzt"
+            P_HEALTHY_SEC=0
+            P_GOOD_PROBES=0
+            save_probe_state "${SLOT:-vdr_a}" "$total_stalls"
+            write_health_status "$b" "$v" "$e" "$a" "$n" "$total_stalls"
+        fi
+    fi
+
+    # Pruefen, ob alle Bedingungen fuer dauerhafte Vorgabe erfuellt sind
+    if [ "$P_HEALTHY_SEC" -ge "$CONFIRM_MIN_SEC" ] && [ "$P_GOOD_PROBES" -ge "$req_probes" ]; then
+        if [ "$CONFIRM_REQUIRE_REBOOT" = "1" ] && [ "$P_CLEAN_CYCLES" -lt 1 ]; then
+            if [ "$reboot_hint_sent" = "0" ]; then
+                stamp "Probebetrieb hat ${P_HEALTHY_SEC}s erreicht – warte noch auf 1 sauberes Ausschalten oder Neustart vor Vorgabe-Bestaetigung"
+                svdrp "MESG Neues System 15 Min gesund - nach einmaligem Ausschalten oder Neustart wird es Vorgabe" >/dev/null 2>&1 || :
+                reboot_hint_sent=1
+            fi
+        elif [ -n "$SLOT" ]; then
+            if commit_boot_default "$SLOT"; then
+                PENDING=0
+                P_COMMITTED=1
+                save_probe_state "$SLOT" "$total_stalls"
+                write_health_status "$b" "$v" "$e" "$a" "$n" "$total_stalls"
+                reset_unhealthy_streak "$SLOT"
+                : >/run/bestaetigt
+                stamp "Vorgabe $SLOT nach ${P_HEALTHY_SEC}s, ${P_GOOD_PROBES} Proben, ${total_stalls} Stillstaenden & ${P_CLEAN_CYCLES} sauberen Zyklen bestaetigt -> /run/bestaetigt"
+                save_p2_logs "committed"
+                exit 0
+            else
+                # Bei Fehler beim Schreiben von sda1 im Kurzlabor nicht vorzeitig bestaetigen
+                sleep 2
+            fi
+        fi
+    fi
+
+    sleep 1
+done

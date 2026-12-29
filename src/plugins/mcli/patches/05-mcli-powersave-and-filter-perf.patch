@@ -1,0 +1,384 @@
+# Senkt Leerlauf-CPU und Kanalumschalt-Ausreisser in mcli:
+# 1. Implementiert cMcliDevice::SetPowerSaveMode(bool) (VDR 2.8.4), damit nach
+#    EPG-Scan-Pause (EPGPauseAfterScan=1) ungenutzte NetCeiver-Tuner freigegeben
+#    und Multicast-Strome gestoppt werden.
+# 2. Sperrfreie PID-Bitmap (atomic<uint32_t>[256]) in cMcliFilters::PutTS() spart
+#    ~1.100-3.500 Mutex-Sperren/s fuer Video-/Audio-UDP-Pakete.
+# 3. Ereignisgesteuertes pthread_cond_timedwait (CLOCK_MONOTONIC) in cMyPacketBuffer
+#    statt 20-ms-usleep()-Polling und fehlerhaftem clock()-Zeitlimit.
+diff -ruN a/device.c b/device.c
+--- a/device.c	2026-12-28 08:06:26.299206351 +0100
++++ b/device.c	2026-12-28 08:06:26.307206338 +0100
+@@ -247,8 +247,12 @@
+ 		struct tuner_pool *old_tuner = NULL;
+ 		{
+ 			cMutexLock rLock (&m_r_mutex);
++			if (!m_tuned && !m_tunerref && !m_camref) {
++				if (!now) Unlock();
++				return false;
++			}
+ 			std::shared_ptr<recv_info_t> r = m_r;
+-			if (r) recv_stop (r.get ());
++			if (r && m_tuned) recv_stop (r.get ());
+ 			m_tuned = false;
+ 			if (GetCaEnable()) {
+ 				SetCaEnable(false);
+@@ -1287,3 +1291,12 @@
+ 	return cString::sprintf("%s %d", "netceiver", CardIndex () + 1);
+ }
+ #endif
++
++#if VDRVERSNUM >= 20600
++void cMcliDevice::SetPowerSaveMode (bool On)
++{
++	if (On && m_enable.load() && !Receiving(true)) {
++		SetTempDisable(false);
++	}
++}
++#endif
+diff -ruN a/device.h b/device.h
+--- a/device.h	2026-12-28 08:06:26.299206351 +0100
++++ b/device.h	2026-12-28 08:06:26.307206338 +0100
+@@ -178,6 +178,9 @@
+ #if VDRVERSNUM >= 10727
+        virtual cString DeviceName(void) const;
+ #endif
++#if VDRVERSNUM >= 20600
++       virtual void SetPowerSaveMode(bool On);
++#endif
+ };
+ 
+ #endif // VDR_MCLI_DEVICE_H
+diff -ruN a/filter.c b/filter.c
+--- a/filter.c	2025-08-05 17:32:39.000000000 +0200
++++ b/filter.c	2026-12-28 08:06:26.307206338 +0100
+@@ -221,24 +221,49 @@
+ cMcliFilters::cMcliFilters (void):
+ cThread ("mcli: sections assembler")
+ {
+-	m_PB = NULL;
++	m_PB.store (NULL, std::memory_order_relaxed);
++	for (int i = 0; i < 256; i++)
++		m_pidBitmap[i].store (0, std::memory_order_relaxed);
+ }
+ 
+ cMcliFilters::~cMcliFilters ()
+ {
++	cMyPacketBuffer *pb = m_PB.load (std::memory_order_acquire);
++	if (pb)
++		pb->Invalidate ();
++	Cancel (2);
++	pb = m_PB.exchange (NULL, std::memory_order_acq_rel);
++	delete pb;
++}
++
++void cMcliFilters::RebuildPidBitmapLocked (void)
++{
++	uint32_t bits[256];
++	memset (bits, 0, sizeof (bits));
++	for (cMcliFilter * fi = First (); fi; fi = Next (fi)) {
++		u_short p = fi->Pid ();
++		if (p < 8192)
++			bits[p >> 5] |= (1u << (p & 31));
++	}
++	for (int i = 0; i < 256; i++)
++		m_pidBitmap[i].store (bits[i], std::memory_order_release);
+ }
+ 
+ int cMcliFilters::PutTS (const uchar * data, int len)
+ {
++	if (!data || len < TS_SIZE)
++		return 0;
++	cMyPacketBuffer *pb = m_PB.load (std::memory_order_acquire);
++	if (!pb)
++		return 0;
+ 	u_short pid = (((u_short) data[1] & PID_MASK_HI) << 8) | data[2];
+-	if (m_PB && WantPid (pid)) {
+-		int i;
+-		for (i = 0; i < len; i += TS_SIZE) {
+-			unsigned char *ptr = m_PB->PutStart (TS_SIZE);
+-			if (ptr) {
+-				memcpy (ptr, data + i, TS_SIZE);
+-				m_PB->PutEnd (TS_SIZE, 0, 0);
+-			}
++	if ((m_pidBitmap[pid >> 5].load (std::memory_order_acquire) & (1u << (pid & 31))) == 0)
++		return 0;
++	for (int i = 0; i < len; i += TS_SIZE) {
++		unsigned char *ptr = pb->PutStart (TS_SIZE);
++		if (ptr) {
++			memcpy (ptr, data + i, TS_SIZE);
++			pb->PutEnd (TS_SIZE, 0, 0);
+ 		}
+ 	}
+ 	return 0;
+@@ -257,7 +282,8 @@
+ 	if(f) {
+ 		LOCK_THREAD;
+ 		f->Close();
+-		Del(f);	
++		Del(f);
++		RebuildPidBitmapLocked ();
+ 	}
+ 	return pid;
+ }
+@@ -271,9 +297,10 @@
+ 		m_pl.SetPid (Pid, 0xffff);
+ 	}
+ 
+-	if (!m_PB) {
+-		m_PB = new cMyPacketBuffer (10000 * TS_SIZE, 10000);
+-		m_PB->SetTimeouts (0, CLOCKS_PER_SEC * 20 / 1000);
++	if (!m_PB.load (std::memory_order_acquire)) {
++		cMyPacketBuffer *nb = new cMyPacketBuffer (10000 * TS_SIZE, 10000);
++		nb->SetTimeouts (0, CLOCKS_PER_SEC * 20 / 1000);
++		m_PB.store (nb, std::memory_order_release);
+ 	}
+ 	Start ();
+ 
+@@ -286,6 +313,7 @@
+ 	LOCK_THREAD;
+ #endif
+ 	Add (f);
++	RebuildPidBitmapLocked ();
+ #if VDRVERSNUM < 20300
+ 	Unlock ();
+ #endif
+@@ -397,6 +425,7 @@
+ void cMcliFilters::GarbageCollect (void)
+ {
+ 	LOCK_THREAD;
++	bool changed = false;
+ 	for (cMcliFilter * fi = First (); fi;) {
+ 		if (fi->IsClosed ()) {
+ 			if (errno == ECONNREFUSED || errno == ECONNRESET || errno == EPIPE) {
+@@ -404,6 +433,7 @@
+ 
+ 				cMcliFilter *next = Prev (fi);
+ 				Del (fi);
++				changed = true;
+ 				fi = next ? Next (next) : First ();
+ 			} else {
+ 				esyslog ("cMcliFilters::GarbageCollector() error: " "Pid %4d, Tid %3d, Mask %2x (%d filters left) failed", (int) fi->Pid (), (int) fi->Tid (), fi->Mask (), Count () - 1);
+@@ -414,15 +444,20 @@
+ 			fi = Next (fi);
+ 		}
+ 	}
++	if (changed)
++		RebuildPidBitmapLocked ();
+ }
+ 
+ void cMcliFilters::Action (void)
+ {
+ 
+ 	while (Running ()) {
+-		m_PB->GetEnd ();
++		cMyPacketBuffer *pb = m_PB.load (std::memory_order_acquire);
++		if (!pb)
++			break;
++		pb->GetEnd ();
+ 		int size;
+-		const uchar *block = m_PB->GetStart (&size, 0, 0);
++		const uchar *block = pb->GetStart (&size, 0, 0);
+ 		if (block) {
+ 			u_short pid = (((u_short) block[1] & PID_MASK_HI) << 8) | block[2];
+ 			int offset = ((block[3] & 0x20) >> 5) * (block[4] + 1); // offset is the length of the adaption field (see vdr/remux.c).
+@@ -455,7 +490,10 @@
+       }
+ 		}
+ 	}
+-	DELETENULL (m_PB);
++	{
++		cMyPacketBuffer *pb = m_PB.exchange (NULL, std::memory_order_acq_rel);
++		delete pb;
++	}
+ #ifdef DEBUG_FILTER
+ 	DEBUG_MASK(DEBUG_BIT_FILTER,
+ 	dsyslog ("McliFilters::Action() ended");
+@@ -486,6 +524,7 @@
+           esyslog ("mcli: couldn't send section packet");
+         }
+         Del (f);
++        RebuildPidBitmapLocked ();
+         // Filter was closed.
+         //  - need to check remaining filters for another match
+       } // if
+diff -ruN a/filter.h b/filter.h
+--- a/filter.h	2025-08-05 17:32:39.000000000 +0200
++++ b/filter.h	2026-12-28 08:06:26.307206338 +0100
+@@ -12,6 +12,8 @@
+ #include <vdr/config.h>
+ #include <vdr/tools.h>
+ #include <vdr/thread.h>
++#include <atomic>
++#include <stdint.h>
+ #include "packetbuffer.h"
+ 
+ class cMcliFilter;
+@@ -32,9 +34,11 @@
+ class cMcliFilters:public cList < cMcliFilter >, public cThread
+ {
+       private:
+-	cMyPacketBuffer * m_PB;
++	std::atomic<cMyPacketBuffer *> m_PB;
++	std::atomic<uint32_t> m_pidBitmap[256];
+ 	cMcliPidList m_pl;
+ 	bool m_closed;
++	void RebuildPidBitmapLocked (void);
+ 
+       protected:
+ 	  virtual void Action (void);
+diff -ruN a/packetbuffer.c b/packetbuffer.c
+--- a/packetbuffer.c	2025-08-05 17:32:39.000000000 +0200
++++ b/packetbuffer.c	2026-12-28 08:06:26.307206338 +0100
+@@ -7,6 +7,8 @@
+  */
+ 
+ #include <vdr/plugin.h>
++#include <errno.h>
++#include <time.h>
+ #include <sys/time.h>
+ #include "packetbuffer.h"
+ 
+@@ -43,6 +45,11 @@
+ 	memset (dataBuffer, 0, Size);
+ 	posBuffer = (posData *) malloc (Packets * sizeof (posData));
+ 	pthread_mutex_init (&m_lock, NULL);
++	pthread_condattr_t cattr;
++	pthread_condattr_init (&cattr);
++	pthread_condattr_setclock (&cattr, CLOCK_MONOTONIC);
++	pthread_cond_init (&m_cond, &cattr);
++	pthread_condattr_destroy (&cattr);
+ 
+ 	posSize = Packets;
+ 	dataSize = Size;
+@@ -58,6 +65,8 @@
+ //--------------------------------------------------------------------------
+ cMyPacketBuffer::~cMyPacketBuffer (void)
+ {
++	pthread_cond_destroy (&m_cond);
++	pthread_mutex_destroy (&m_lock);
+ 	free (dataBuffer);
+ 	free (posBuffer);
+ }
+@@ -139,6 +148,7 @@
+ 	posWrite->flags = flags;
+ 	posWrite->timestamp = timestamp;
+ 	wp = (wp + 1) & (posSize - 1);
++	pthread_cond_signal (&m_cond);
+ 	pthread_mutex_unlock (&m_lock);
+ 
+ }
+@@ -146,22 +156,43 @@
+ //--------------------------------------------------------------------------
+ uchar *cMyPacketBuffer::GetStartSub (int *readp, int timeout, int *size, int *flags, uint64_t * timestamp)
+ {
+-	uint64_t starttime = 0;
+-
+-	if (*readp == wp && timeout)
+-		starttime = Now ();
+-//      printf("GET rp %i wp %i\n",readp,wp);
+-	while (*readp == wp) {
+-		if (!timeout || (Now () - starttime) > (uint64_t) (timeout))
+-			return 0;
+-		usleep (20 * 1000);
+-	}
+-#if 0
+-	if (readp > posSize) {
+-		// Fixme sync
++	pthread_mutex_lock (&m_lock);
++	if (invalidate) {
++		*readp = wp;
++		invalidate = 0;
++		pthread_mutex_unlock (&m_lock);
+ 		return 0;
+ 	}
+-#endif
++	if (*readp == wp) {
++		if (!timeout) {
++			pthread_mutex_unlock (&m_lock);
++			return 0;
++		}
++		struct timespec ts;
++		clock_gettime (CLOCK_MONOTONIC, &ts);
++		long waitMs = 100;
++		ts.tv_sec += waitMs / 1000;
++		ts.tv_nsec += (waitMs % 1000) * 1000000L;
++		if (ts.tv_nsec >= 1000000000L) {
++			ts.tv_sec++;
++			ts.tv_nsec -= 1000000000L;
++		}
++		while (*readp == wp && !invalidate) {
++			int rc = pthread_cond_timedwait (&m_cond, &m_lock, &ts);
++			if (rc == ETIMEDOUT)
++				break;
++		}
++		if (invalidate) {
++			*readp = wp;
++			invalidate = 0;
++			pthread_mutex_unlock (&m_lock);
++			return 0;
++		}
++		if (*readp == wp) {
++			pthread_mutex_unlock (&m_lock);
++			return 0;
++		}
++	}
+ 	posRead = posBuffer + *readp;
+ 
+ 	if (flags)
+@@ -170,8 +201,9 @@
+ 		*size = posRead->size;
+ 	if (timestamp)
+ 		*timestamp = posRead->timestamp;
+-//      printf("GET rp %i, offset %x\n",readp,posRead->offset);
+-	return dataBuffer + posRead->offset;
++	uchar *ret = dataBuffer + posRead->offset;
++	pthread_mutex_unlock (&m_lock);
++	return ret;
+ }
+ 
+ //--------------------------------------------------------------------------
+@@ -189,11 +221,6 @@
+ #endif
+ 	}
+ 
+-	if (invalidate) {
+-		rp = wp;
+-		invalidate = 0;
+-		return 0;
+-	}
+ 	posReadNum = 1;
+ 	return GetStartSub (&rp, getTimeout, size, flags, timestamp);
+ }
+@@ -203,9 +230,11 @@
+ {
+ 	if (!posRead)
+ 		return;
++	pthread_mutex_lock (&m_lock);
+ 	rp = (rp + posReadNum) & (posSize - 1);
+ 	posRead = NULL;
+ 	posReadNum = 0;
++	pthread_mutex_unlock (&m_lock);
+ }
+ 
+ //--------------------------------------------------------------------------
+@@ -279,5 +308,8 @@
+ //--------------------------------------------------------------------------
+ void cMyPacketBuffer::Invalidate (void)
+ {
++	pthread_mutex_lock (&m_lock);
+ 	invalidate = 1;
++	pthread_cond_broadcast (&m_cond);
++	pthread_mutex_unlock (&m_lock);
+ }
+diff -ruN a/packetbuffer.h b/packetbuffer.h
+--- a/packetbuffer.h	2025-08-05 17:32:39.000000000 +0200
++++ b/packetbuffer.h	2026-12-28 08:06:26.307206338 +0100
+@@ -38,6 +38,7 @@
+ 	int invalidate;
+ 	int putTimeout, getTimeout;
+ 	pthread_mutex_t m_lock;
++	pthread_cond_t m_cond;
+ 
+ 	int FindSpace (int size);
+ 

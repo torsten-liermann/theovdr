@@ -1,0 +1,5 @@
+export TZ="CET-1CEST,M3.5.0/2,M10.5.0/3"
+export LANG="de_DE.UTF-8"
+export LC_ALL="de_DE.UTF-8"
+export LOCPATH="/usr/lib/locale"
+export GCONV_PATH="/usr/lib/gconv"

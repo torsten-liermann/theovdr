@@ -1,0 +1,20 @@
+# Build outputs & caches
+out/
+.cache/
+*.o
+*.so
+*.a
+*.zst
+*.gz
+*.img
+*.tar.xz
+__pycache__/
+*.pyc
+
+# Never commit firmware or private keys
+karte.bin
+karte-diag.bin
+linux.bin
+*.key
+*.pem
+operator.pub

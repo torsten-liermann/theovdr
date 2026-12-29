@@ -1,0 +1,381 @@
+=encoding utf8
+
+=for syntax specification:
+https://perldoc.perl.org/perlpod
+
+=head1 NAME
+
+F<epgsearchmenu.conf> – configuration of EPG menus
+
+=head1 DESCRIPTION
+
+The display of selected EPGSearch menus can be customized to your own
+preferences. The configuration is done using this file.
+
+The file F<epgsearchmenu.conf> is not reloaded with every plugin call,
+since this is only useful when testing the configuration file itself.
+To activate permanent reloading the file during testing a configuration change,
+add the start parameter C<−r> or C<−−reloadmenuconf> in the VDR's start script
+(e.g., F<runvdr>).
+
+=head1 SYNTAX
+
+Each line configures the display of a certain menu. The entries
+specify the layouts for the following menus:
+
+=over 4
+
+=item B<MenuWhatsOnNow>
+
+Template for the menu C<Now>.
+
+=item B<MenuWhatsOnNext>
+
+Template for the menu C<Next>.
+
+=item B<MenuWhatsOnElse>
+
+Template for the menu of a user-defined time.
+
+=item B<MenuSchedule>
+
+Template for the menu C<Schedule>.
+
+=item B<MenuSearchResults>
+
+Template for the menu C<Search results>.
+
+=item B<MenuFavorites>
+
+Template for the menu C<Favorites>.
+
+=back
+
+Without a respective entry, EPGSearch uses a menu's default layout.
+
+The entry C<MenuSearchResults> has a special feature: If different layouts
+for search results are desired depending on the search, additional menu
+templates can be provided. Just add an entry for each template, with
+the template name directly appended to C<MenuSearchResults>, like
+C<MenuSearchResultsTip of the Day>. If more than one entry starting with
+C<MenuSearchResults> exists, the menu C<Edit search> will be extended
+by a menu item C<Result menu layout> that allows choosing between
+the menu's default template and own templates.
+
+=head1 VARIABLES
+
+The following variables exist (case ignored):
+
+=for time variables
+
+=over 4
+
+=item B<%Time%>
+
+An event's start time in 'HH:MM' format.
+
+=item B<%TimeEnd%>
+
+An event's stop time in 'HH:MM' format.
+
+=item B<%Time_D%>
+
+An event's start date in 'DD' format.
+
+=item B<%Time_W%>
+
+Name of the weekday on which an event starts.
+
+=item B<%Time_Lng%>
+
+An event's start date and time in I<Epoch> encoding
+(i.e., seconds since 1970-01-01 00:00 UTC).
+
+=item B<%TimeSpan%>
+
+Time span til the start of an event (like C<in 15m>)
+or the time an event is already running (like C<10m>).
+
+=for date variables
+
+=item B<%Date%>
+
+An event's start date in 'DD.MM.YY' format.
+
+=item B<%DateSh%>
+
+An event's start date in 'DD.MM' format.
+
+=item B<%Date_ISO%>
+
+An event's start date in 'YYYY-MM-DD' format.
+
+=item B<%Day%>
+
+An event's start day (1..31).
+
+=item B<%Week%>
+
+Calendar week of an event's start date (01..53).
+
+According to the ISO 8601 standard, Monday is the first day of a week.
+Calendar week 1 is the first week where four or more days fall within
+the new year, that is, the first week that contains a Thursday or has
+January 4 in it.
+
+=item B<%Month%>
+
+An event's start month (1..12).
+
+=item B<%Year%>
+
+An event's start year (1970..2038, or even later).
+
+=for event-specific variables
+
+=item B<%EventID%>
+
+An event's numeric identifier.
+
+=item B<%LiveEventID%>
+
+An event's identifier as used in the front end F<live>.
+
+=item B<%Title%>
+
+An event's title.
+
+=item B<%Subtitle%>
+
+An event's subtitle.
+
+=item B<%Summary%>
+
+An event's summary.
+
+=item B<%Aux%>
+
+An event's auxiliary information.
+
+=item B<%HtmlSummary%>
+
+An event's summary with all line feeds replaced by C<E<lt>br /E<gt>>.
+
+B<Caution:> The HTML reserved characters C<E<lt>&"E<gt>> will not be
+replaced by their substitutes C<&lt;>, C<&amp;>, C<&quot;> and C<&gt;>.
+
+=item B<%E<lt>EPG CategoryE<gt>%>
+
+An event's value of the respective EPG category as specified in
+F<epgsearchcats.conf>, like C<%Genre%> or C<%Category%>.
+
+=item B<%Length%>
+
+An event's length in seconds.
+
+=item B<%Status%>
+
+An event's status (the same as C<%T_Status%%V_Status%%R_Status%>).
+
+=item B<%T_Status%>
+
+A timer's status (C<T>, C<t>, or C<R>), else a space.
+
+=item B<%V_Status%>
+
+An event's VPS status (C<V>), else a space.
+
+=item B<%R_Status%>
+
+An event's running status (C<*>), else a space.
+
+=back
+
+For the menus of user-defined times and the menu C<Search results>,
+there are also:
+
+=over 4
+
+=item B<%ChNr%>
+
+An event's channel number.
+
+=item B<%ChSh%>
+
+The short name of an event's channel.
+
+=item B<%ChLng%>
+
+The long name of an event's channel.
+
+=item B<%ChData%>
+
+The VDR's internal channel representation (e.g., C<S19.2E-1-1101-28106>).
+
+=item B<%Progr%>
+
+A graphical progress bar; not available for the menu C<Search results>.
+
+B<Note:> The F<VDRSymbols> font must be installed to display the graphics.
+
+=item B<%ProgrT2S%>
+
+A progress bar in F<text2skin> style; not available for the menu
+C<Search results>.
+
+=back
+
+And, finally, some common variables:
+
+=over 4
+
+=item B<%TimeNow%>
+
+The current time in 'HH:MM' format.
+
+=item B<%DateNow%>
+
+The current date in 'DD.MM.YY' format.
+
+=item B<%DateShNow%>
+
+The current date in 'DD.MM' format.
+
+=item B<%Date_ISO_Now%>
+
+The current date in 'YYYY-MM-DD' format.
+
+=item B<%VideoDir%>
+
+The VDR's video directory (e.g., F</video>).
+
+=item B<%PlugConfDir%>
+
+The VDR's plugin configuration directory (e.g., F</etc/vdr/plugins>).
+
+=item B<%EPGSearchDir%>
+
+The EPGSearch configuration directory (e.g., F</etc/vdr/plugins/epgsearch>)
+
+=item B<%Colon%>
+
+The C<:> character.
+
+=back
+
+You can also use variables for extended EPG categories defined in
+F<epgsearchcats.conf> or use your own variables defined in
+F<epgsearchuservars.conf>. Variable names are not case sensitive.
+
+An entry consists of up to six table columns, separated with C<|> characters.
+The last entry of each table row should declare the table width in characters,
+separated with a C<:> character.
+
+When using characters like C<~>, C<−> or C<#> to separate items (e.g.,
+C<%Title% ~ %Subtitle%>) with trailing elements being empty, EPGSearch
+will attempt to remove orphaned spaces and separators.
+
+To enable icons from the font F<VDRSymbols>, simply add the following
+line to the file:
+
+=over 4
+
+    WarEagleIcons=1
+
+=back
+
+The font F<VDRSymbols> can be downloaded from
+L<http://andreas.vdr-developer.org/fonts/download.html>.
+
+B<Note:> Once a file F<epgsearchmenu.conf> is present and includes
+an entry for a certain menu, the default settings for displaying
+this menu are ignored.
+
+=head1 EXAMPLE
+
+A sample F<epgsearchmenu.conf> is provided in the subdirectory F<conf>
+of EPGSearch. For quickly trying out, copy the file to the EPGSearch
+configuration directory (e.g., F</etc/vdr/plugins/epgsearch>).
+
+=over 4
+
+    MenuWhatsOnNow=%chnr%:3|%progrt2s%:5| %time% %t_status%:8|%category%:6| %title% ~ %subtitle%:35
+    MenuWhatsOnNext=%chnr%:3|%time% %t_status%:8|%category%:8| %title% ~ %subtitle%:35
+    MenuWhatsOnElse=%chnr%:3|%time% %t_status%:8|%category%:8| %title% ~ %subtitle%:35
+    MenuSchedule=%time% %t_status%:8|%genre%:14| %title% ~ %subtitle%:35
+    MenuFavorites=%chnr%:3|%time%:6|%timespan%:7|%t_status%:14|%genre%:8| %title%%colon%%subtitle%:35
+    MenuSearchResults=%chnr%:3|%datesh% %time% %t_status%:14|%genre%:8| %title%%colon% %subtitle%:35
+
+=back
+
+The entry C<MenuWhatsOnNow> instructs EPGSearch how to format a line for the
+menu C<Now>. The menu line starts with the channel number, followed by a
+progress bar in F<text2skin> style, a single space, the start time, the timer
+status, the EPG category (like "movie") and, finally, the title and subtitle.
+
+Furthermore, suppose the following entry gets added:
+
+=over 4
+
+    MenuSearchResultsTip of the Day=%chnr%:3|%time_w%:4|%t_status%:3|%genre%:10|%title%%colon% %subtitle%:35
+
+=back
+
+This will result in an additional menu item C<Result menu layout> in the menu
+C<Edit search> that allows choosing between the menu's default template and own
+templates. For the example above, C<Tip of the Day> will be listed as additional
+option, since EPGSearch simply strips the prefix C<MenuSearchResults>. When displaying
+the search results, the chosen layout will be used instead of the default one.
+
+You should adapt the column-width values to fit your needs, since the
+layout often depends on the selected skin.
+
+=head1 AUTHORS (man pages)
+
+Originally provided by Mike Constabel <epgsearch (at) constabel (dot) net>.
+
+Revised and adapted to recent plugin features by the current maintainers.
+
+=head1 PROJECT SITE
+
+The plugin is maintained as GitHub project:
+
+L<https://github.com/vdr-projects/vdr-plugin-epgsearch/>
+
+=head1 REPORTING BUGS
+
+Issues can be reported, and features be suggested, through the project's
+bug tracker:
+
+L<https://github.com/vdr-projects/vdr-plugin-epgsearch/issues/>
+
+=head1 COPYRIGHT and LICENSE
+
+Copyright (C) 2004-2010 Christian Wieninger
+
+Copyright © 2011-2025 TomJoad (VDR-Portal), et al.
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+Or, point your browser to L<https://www.gnu.org/licenses/old-licenses/gpl-2.0.html>
+
+The original author can be reached via L<cwieninger@gmx.de>.
+
+Current maintainers can be reached via the project's GitHub site (see above).
+
+The MD5 code has been derived from the MD5 Message-Digest Algorithm of RSA Data Security, Inc.
+
+=head1 SEE ALSO
+
+B<epgsearch>(1), B<epgsearchcats.conf>(5), B<epgsearchuservars.conf>(5)

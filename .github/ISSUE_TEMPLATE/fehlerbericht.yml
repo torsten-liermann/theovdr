@@ -1,0 +1,61 @@
+name: Fehlerbericht
+description: Fehler oder Hardware-Beobachtung zu TheoVDR auf einer ReelBox Avantgarde II melden
+title: "[Fehler] "
+labels: ["fehler"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Bitte fügen Sie nach Möglichkeit den anonymisierten Diagnosebericht aus der Web-App
+        (`http://<Box-IP>:8089/tv` → **Status** → **Diagnosebericht laden**) oder aus dem
+        USB-Startmenü (**Hardware, Platteninhalt & Diagnosebericht anzeigen**) ein.
+        Der Bericht enthält keine IP-/MAC-Adressen, keine Seriennummern, keine Aufnahmenamen und keine Kennwörter.
+  - type: input
+    id: version
+    attributes:
+      label: TheoVDR-Version
+      placeholder: "z. B. 1.0.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: hardware
+    attributes:
+      label: Ausstattung der ReelBox Avantgarde II
+      options:
+        - "AVG II (Kontron KT690/mITX) + HD-Karte (eHD) + NetCeiver DVB-C"
+        - "AVG II (Kontron KT690/mITX) + HD-Karte (eHD) + NetCeiver DVB-S/S2 oder gemischt"
+        - "Ältere AVG (Kontron 986LCD-M/mITX)"
+        - "Betrieb ohne HD-Karte / Modus 'Nur Netzwerk'"
+        - "Andere / unbekannte Ausstattung"
+    validations:
+      required: true
+  - type: dropdown
+    id: firmware
+    attributes:
+      label: HD-Karten-Firmware (linux.bin / karte.bin)
+      options:
+        - "Vorhanden und vom Installer per SHA-256 bestätigt"
+        - "Nicht gefunden (Betrieb 'Nur Netzwerk')"
+        - "Unbekannte / abweichende Firmware-Prüfsumme"
+    validations:
+      required: true
+  - type: textarea
+    id: beschreibung
+    attributes:
+      label: Was ist passiert? (Schritte zur Wiederholung)
+      placeholder: "Beschreiben Sie kurz, was Sie gemacht haben und was stattdessen passiert ist."
+    validations:
+      required: true
+  - type: textarea
+    id: diagnose
+    attributes:
+      label: Diagnosebericht (ohne persönliche Angaben)
+      description: "Inhalt der Datei theovdr-diagnose.txt (IP-/MAC-Adressen werden automatisch entfernt)."
+      render: text
+  - type: checkboxes
+    id: datenschutz
+    attributes:
+      label: Datenschutz-Prüfung
+      options:
+        - label: "Ich habe geprüft, dass der Bericht keine Kennwörter, Zugangsdaten oder privaten Pfade enthält."
+          required: true

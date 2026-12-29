@@ -1,0 +1,664 @@
+diff -ruN a/HdCommChannel.c b/HdCommChannel.c
+--- a/HdCommChannel.c	2026-12-27 10:31:30.890634799 +0100
++++ b/HdCommChannel.c	2026-12-27 10:31:30.934634721 +0100
+@@ -285,7 +285,7 @@
+             FlightRecorder::OnStall(0, cnt, true);
+         }
+ 
+-        Channel::Channel() : ch_(0), packetSeqNr_(0) { pthread_mutex_init(&chMutex_, NULL); }
++        Channel::Channel() : ch_(0), packetSeqNr_(0), lastStreamWp_(-1) { pthread_mutex_init(&chMutex_, NULL); }
+         Channel::~Channel() NO_THROW { Close(); pthread_mutex_destroy(&chMutex_); }
+ 
+         bool Channel::LockTimed(int timeoutMs) NO_THROW
+@@ -302,6 +302,7 @@
+                 return NULL;
+             hd_channel_t *old = ch_;
+             ch_ = newHandle;
++            lastStreamWp_ = -1;
+             Unlock();
+             return old;
+         }
+@@ -463,6 +464,19 @@
+                 return false;
+             }
+ 
++            if (this == &chStream1 && ch_->control_area && ch_->control_area->mapped) {
++                volatile hd_channel_control_t *q =
++                    (volatile hd_channel_control_t *)ch_->control_area->mapped;
++                int curWp = q->write_entry;
++                if (lastStreamWp_ > 4 && curWp == 0) {
++                    lastStreamWp_ = 0;
++                    Unlock();
++                    isyslog_rb("SendPacket: HDCH_STREAM1 wurde extern neu angelegt -> resynchronisiere Video/Audio\n");
++                    NotifyVideoSyncReset();
++                    return false;
++                }
++            }
++
+             header.magic = HD_PACKET_MAGIC;
+             header.seq_nr = packetSeqNr_++;
+             header.type = type;
+@@ -490,6 +504,11 @@
+                     hdshm_bar_write32(static_cast<Byte *>(buffer) + headerSize, data, (size_t)dataSize);
+                 hd_channel_write_finish(ch_, ch_packet_size);
+                 sent = true;
++                if (this == &chStream1 && ch_->control_area && ch_->control_area->mapped) {
++                    volatile hd_channel_control_t *q =
++                        (volatile hd_channel_control_t *)ch_->control_area->mapped;
++                    lastStreamWp_ = q->write_entry;
++                }
+             }
+             FlightRecCounters frCnt;
+             SnapshotCountersLocked(frCnt);
+@@ -614,35 +633,111 @@
+         void SetVideomode(int HDaspect)
+         {
+             if (IsShuttingDown() || GetCardState() == CARD_RECOVERING) return;
++            bool modeDirty = false;
+             {
+                 ShmReadGuard guard;
+                 if (!hda) return;
+-                hda->video_mode.outputd = (RBSetup.HDdmode == HD_DMODE_DVI) ? HD_VM_OUTD_DVI : HD_VM_OUTD_HDMI;
+-                hda->video_mode.outputda = (RBSetup.ac3 == 1) ? HD_VM_OUTDA_AC3 : HD_VM_OUTDA_PCM;
+-                hda->video_mode.outputa =
++                int wantOutD = (RBSetup.HDdmode == HD_DMODE_DVI) ? HD_VM_OUTD_DVI : HD_VM_OUTD_HDMI;
++                int wantOutDA = (RBSetup.ac3 == 1) ? HD_VM_OUTDA_AC3 : HD_VM_OUTDA_PCM;
++                int wantOutA =
+                     (RBSetup.HDamode == HD_AMODE_YUV) ? HD_VM_OUTA_YUV :
+                     (RBSetup.HDamode == HD_AMODE_YC)  ? HD_VM_OUTA_YC  :
+                     (RBSetup.HDamode == HD_AMODE_RGB) ? HD_VM_OUTA_RGB :
+                     (RBSetup.HDamode == HD_AMODE_OFF) ? HD_VM_OUTA_OFF : HD_VM_OUTA_AUTO;
+-                if (RBSetup.HDaport == HD_APORT_MDIN)          hda->video_mode.outputa |= HD_VM_OUTA_PORT_MDIN;
+-                else if (RBSetup.HDaport == HD_APORT_SCART)    hda->video_mode.outputa |= HD_VM_OUTA_PORT_SCART;
+-                else if (RBSetup.HDaport == HD_APORT_SCART_V0) hda->video_mode.outputa |= HD_VM_OUTA_PORT_SCART_V0;
+-                else if (RBSetup.HDaport == HD_APORT_SCART_V1) hda->video_mode.outputa |= HD_VM_OUTA_PORT_SCART_V1;
++                if (RBSetup.HDaport == HD_APORT_MDIN)          wantOutA |= HD_VM_OUTA_PORT_MDIN;
++                else if (RBSetup.HDaport == HD_APORT_SCART)    wantOutA |= HD_VM_OUTA_PORT_SCART;
++                else if (RBSetup.HDaport == HD_APORT_SCART_V0) wantOutA |= HD_VM_OUTA_PORT_SCART_V0;
++                else if (RBSetup.HDaport == HD_APORT_SCART_V1) wantOutA |= HD_VM_OUTA_PORT_SCART_V1;
+ 
+                 int w = 720, h = 576, il = (RBSetup.HDintProg == 1) ? 1 : 0;
+                 if (RBSetup.HDresolution == HD_VM_RESOLUTION_1080) { w = 1920; h = 1080; }
+                 else if (RBSetup.HDresolution == HD_VM_RESOLUTION_720) { w = 1280; h = 720; il = 0; }
+                 else if (RBSetup.HDresolution == HD_VM_RESOLUTION_480) { w = 720; h = 480; }
+-
+-                hda->video_mode.width = w;
+-                hda->video_mode.height = h;
+-                hda->video_mode.interlace = il;
+-                hda->video_mode.framerate = (RBSetup.HDnorm == HD_VM_NORM_60HZ) ? 60 : 50;
+-                hda->video_mode.norm = (RBSetup.HDresolution == 4 || RBSetup.HDnorm == 2) ? 1 : 0;
+-                hda->video_mode.deinterlacer = RBSetup.HDdeint;
+-                hda->video_mode.auto_format = RBSetup.HDauto_format;
+-                __sync_synchronize();
+-                hda->video_mode.changed = hda->video_mode.changed + 1;
++                int wantFps = (RBSetup.HDnorm == HD_VM_NORM_60HZ) ? 60 : 50;
++                int wantNorm = (RBSetup.HDresolution == 4 || RBSetup.HDnorm == 2) ? 1 : 0;
++                int wantDeint = RBSetup.HDdeint;
++                int wantAuto = RBSetup.HDauto_format;
++
++                modeDirty =
++                    (hda->video_mode.outputd != wantOutD) ||
++                    (hda->video_mode.outputda != wantOutDA) ||
++                    (hda->video_mode.outputa != wantOutA) ||
++                    (hda->video_mode.width != w) ||
++                    (hda->video_mode.height != h) ||
++                    (hda->video_mode.interlace != il) ||
++                    (hda->video_mode.framerate != wantFps) ||
++                    (hda->video_mode.norm != wantNorm) ||
++                    (hda->video_mode.deinterlacer != wantDeint) ||
++                    (hda->video_mode.auto_format != wantAuto);
++
++                if (modeDirty) {
++                    hda->video_mode.outputd = wantOutD;
++                    hda->video_mode.outputda = wantOutDA;
++                    hda->video_mode.outputa = wantOutA;
++                    hda->video_mode.width = w;
++                    hda->video_mode.height = h;
++                    hda->video_mode.interlace = il;
++                    hda->video_mode.framerate = wantFps;
++                    hda->video_mode.norm = wantNorm;
++                    hda->video_mode.deinterlacer = wantDeint;
++                    hda->video_mode.auto_format = wantAuto;
++                    __sync_synchronize();
++                    hda->video_mode.changed = hda->video_mode.changed + 1;
++                    (void)hda->video_mode.changed;
++                }
++            }
++            if (modeDirty && !IsShuttingDown()) {
++                /* hdctrld kills and restarts hdplayer asynchronously on video_mode.changed++.
++                 * Wait briefly to see if hdplayer stops; if so, hold CARD_RECOVERING until
++                 * the restarted player and its fresh HDCH_STREAM1 are ready, then re-arm SPS. */
++                bool sawStop = false;
++                int64_t stopDeadline = mono_ms() + 500;
++                while (!IsShuttingDown() && mono_ms() < stopDeadline) {
++                    {
++                        ShmTryReadGuard guard;
++                        if (guard.Locked() && hda && hda->hdp_running == 0) {
++                            sawStop = true;
++                            break;
++                        }
++                    }
++                    usleep(25000);
++                }
++                if (sawStop && !IsShuttingDown()) {
++                    int prevSt = g_cardState.exchange(CARD_RECOVERING, std::memory_order_acq_rel);
++                    isyslog_rb("SetVideomode: hdctrld startet Player neu -> warte auf stabile Kanaele\n");
++                    int64_t upDeadline = mono_ms() + 4500;
++                    bool upOk = false;
++                    while (!IsShuttingDown() && mono_ms() < upDeadline) {
++                        {
++                            ShmTryReadGuard guard;
++                            if (guard.Locked() && hda && hda->hdc_running == 1 &&
++                                hda->hdp_running == 1 && !hda->hdp_terminate &&
++                                !hda->hd_shutdown && hda->osd_flush_count == 0) {
++                                upOk = true;
++                                break;
++                            }
++                        }
++                        usleep(40000);
++                    }
++                    if (upOk && !IsShuttingDown()) {
++                        hd_channel_t *newStream = OpenDetachedChannel(HDCH_STREAM1, 1500);
++                        hd_channel_t *newOsd = newStream ? OpenDetachedChannel(HDCH_OSD, 1500) : NULL;
++                        if (newStream && newOsd) {
++                            pthread_rwlock_wrlock(&g_shmRwLock);
++                            hd_channel_t *p1 = chStream1.SwapHandle(newStream);
++                            hd_channel_t *p2 = chOsd.SwapHandle(newOsd);
++                            pthread_rwlock_unlock(&g_shmRwLock);
++                            if (p1) hd_channel_close(p1);
++                            if (p2) hd_channel_close(p2);
++                        } else {
++                            if (newStream) hd_channel_close(newStream);
++                            if (newOsd) hd_channel_close(newOsd);
++                        }
++                        NotifyVideoSyncReset();
++                    }
++                    g_cardState.store((prevSt == CARD_FAILED) ? CARD_FAILED : CARD_HEALTHY,
++                                      std::memory_order_release);
++                }
+             }
+             SetAspect(HDaspect, true);
+         }
+@@ -992,6 +1087,14 @@
+             }
+ 
+             volatile hd_data_t *newHda = (volatile hd_data_t *)newHdaArea->mapped;
++            /* Wait for hdplayer to finish any post-mode-change restart before opening channels. */
++            int64_t readyDeadline = mono_ms() + 5000;
++            while (!IsShuttingDown() && mono_ms() < readyDeadline) {
++                if (newHda->hdc_running == 1 && newHda->hdp_running == 1 &&
++                    !newHda->hdp_terminate && !newHda->hd_shutdown && newHda->osd_flush_count == 0)
++                    break;
++                if (wd_sleep_ms(40)) break;
++            }
+             hd_channel_t *newStream = OpenDetachedChannel(HDCH_STREAM1, 2500);
+             hd_channel_t *newOsd = newStream ? OpenDetachedChannel(HDCH_OSD, 2500) : NULL;
+             bool readsOk = (newStream && newOsd) &&
+@@ -1171,7 +1274,8 @@
+                     continue;
+                 }
+ 
+-                if (g_paused.load(std::memory_order_acquire) || g_stillPicture.load(std::memory_order_acquire)) {
++                if (GetCardState() == CARD_RECOVERING ||
++                    g_paused.load(std::memory_order_acquire) || g_stillPicture.load(std::memory_order_acquire)) {
+                     stallSinceMs = 0;
+                     continue;
+                 }
+diff -ruN a/HdCommChannel.h b/HdCommChannel.h
+--- a/HdCommChannel.h	2026-12-27 10:31:30.894634792 +0100
++++ b/HdCommChannel.h	2026-12-27 10:31:30.934634721 +0100
+@@ -81,6 +81,7 @@
+                 void Unlock() NO_THROW;
+                 pthread_mutex_t chMutex_;
+                 unsigned int packetSeqNr_;
++                int lastStreamWp_;
+         };
+ 
+         void Exit() NO_THROW;
+diff -ruN a/ReelBoxDevice.c b/ReelBoxDevice.c
+--- a/ReelBoxDevice.c	2026-12-27 10:31:30.882634813 +0100
++++ b/ReelBoxDevice.c	2026-12-27 10:31:30.938634713 +0100
+@@ -158,10 +158,12 @@
+     :   playVideoPid_(0), playAudioPid_(0),
+         tsMode_(false), tsStageGen_(0),
+         liveRunning_(false), liveStop_(false), liveNeedClear_(false), liveFlushNow_(false),
++        lastOverflowClearMs_(0),
+         liveHead_(0), liveTail_(0), liveCount_(0), liveGen_(0), liveVpid_(0), liveApid_(0),
+         savedReplayIndex_(-1), savedReplayValid_(false),
+         waitForH264Sps_(true), spsWaitStartMs_(0), spsScShift_(0xFFFFFFFFU),
+         pesSawSlice_(false), lastVideoPts_(-1),
++        audioPesExpected_(0), audioPesHave_(0), audioPesLastCc_(-1), audioPesPid_(0), audioPesActive_(false),
+         traceActive_(false), traceChannelNum_(0),
+         traceT0Ms_(0), traceTunerMs_(0), tracePatPmtMs_(0), traceFirstTsMs_(0),
+         traceSpsMs_(0), tracePlayerMs_(0), traceDropPkts_(0), switchObserver_(NULL),
+@@ -737,6 +739,15 @@
+         }
+     }
+ 
++    void ReelBoxDevice::ResetAudioPesLocked()
++    {
++        audioPesBuf_.clear();
++        audioPesExpected_ = 0;
++        audioPesHave_ = 0;
++        audioPesLastCc_ = -1;
++        audioPesActive_ = false;
++    }
++
+     void ReelBoxDevice::ResetVideoSync()
+     {
+         cMutexLock lock(&tsSyncMutex_);
+@@ -748,6 +759,7 @@
+         pesSawSlice_ = false;
+         pesHeadPkts_.clear();
+         lastVideoPts_ = -1;
++        ResetAudioPesLocked();
+     }
+ 
+     void ReelBoxDevice::OnLiveOverflow()
+@@ -783,6 +795,7 @@
+     {
+         pthread_mutex_lock(&liveMutex_);
+         liveHead_ = liveTail_ = liveCount_ = 0;
++        liveUnits_.clear();
+         ++liveGen_;
+         liveFlushNow_ = false;
+         if (requestPlayerClear)
+@@ -791,18 +804,24 @@
+         pthread_mutex_unlock(&liveMutex_);
+     }
+ 
+-    bool ReelBoxDevice::EnqueueLiveTs(const uchar *data, int length, int vpid, int apid, bool flushNow)
++    bool ReelBoxDevice::EnqueueLiveTs(const uchar *data, int length, int vpid, int apid, bool flushNow, bool atomic)
+     {
+         if (!data || length <= 0 || (size_t)length > liveRing_.size())
+             return false;
+         pthread_mutex_lock(&liveMutex_);
+         if (liveCount_ + (size_t)length > liveRing_.size()) {
+             /* Bounded live queue full (e.g. card stopped): drop stale live data and re-arm SPS,
+-             * NEVER blocking the VDR receiver thread / concurrent recordings (review5.md #3). */
++             * NEVER blocking the VDR receiver thread / concurrent recordings (review5.md #3).
++             * Cooldown on videoPlayer_->Clear() prevents self-sustaining decoder_setup() storms. */
+             liveHead_ = liveTail_ = liveCount_ = 0;
++            liveUnits_.clear();
+             ++liveGen_;
+             liveFlushNow_ = false;
+-            liveNeedClear_ = true;
++            int64_t nowMs = rb_mono_ms();
++            if (nowMs - lastOverflowClearMs_ >= 1500) {
++                lastOverflowClearMs_ = nowMs;
++                liveNeedClear_ = true;
++            }
+             pthread_cond_signal(&liveCond_);
+             pthread_mutex_unlock(&liveMutex_);
+             HdCommChannel::NoteDataWaiting();
+@@ -816,6 +835,15 @@
+             memcpy(&liveRing_[0], data + first, (size_t)length - first);
+         liveHead_ = (liveHead_ + (size_t)length) % cap;
+         liveCount_ += (size_t)length;
++        if (!atomic && !liveUnits_.empty() && !liveUnits_.back().atomic &&
++            (size_t)liveUnits_.back().len + (size_t)length <= (size_t)BUFFEREDTSPACKETSSIZE) {
++            liveUnits_.back().len += (uint32_t)length;
++        } else {
++            LiveUnit u;
++            u.len = (uint32_t)length;
++            u.atomic = atomic;
++            liveUnits_.push_back(u);
++        }
+         liveVpid_ = vpid;
+         liveApid_ = apid;
+         if (flushNow || vpid == 0)
+@@ -834,15 +862,17 @@
+ 
+     void ReelBoxDevice::LiveSenderLoop()
+     {
+-        uchar chunk[BUFFEREDTSPACKETSSIZE];
++        static const size_t kMaxChunk = 34048; /* >= 32 KiB atomic Audio-PES */
++        std::vector<uchar> chunk(kMaxChunk);
+         const size_t cap = liveRing_.size();
+ 
+         for (;;) {
+             int sendLen = 0, vpid = 0, apid = 0;
+             uint32_t gen = 0;
++            size_t unitsTaken = 0;
+ 
+             pthread_mutex_lock(&liveMutex_);
+-            while (!liveStop_ && !liveNeedClear_ && liveCount_ == 0)
++            while (!liveStop_ && !liveNeedClear_ && (liveCount_ == 0 || liveUnits_.empty()))
+                 pthread_cond_wait(&liveCond_, &liveMutex_);
+             if (liveStop_) {
+                 pthread_mutex_unlock(&liveMutex_);
+@@ -856,39 +886,77 @@
+                 continue;
+             }
+             /* Coalesce up to 5 ms for normal video chunks so SHM writes stay efficient. */
+-            if (liveCount_ < BUFFEREDTSPACKETSSIZE && !liveFlushNow_ && liveVpid_ != 0) {
++            if (liveCount_ < BUFFEREDTSPACKETSSIZE && !liveFlushNow_ && liveVpid_ != 0 &&
++                !liveUnits_.front().atomic) {
+                 struct timespec ts;
+                 clock_gettime(CLOCK_MONOTONIC, &ts);
+                 ts.tv_nsec += 5000000L;
+                 if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+                 pthread_cond_timedwait(&liveCond_, &liveMutex_, &ts);
+-                if (liveStop_ || liveNeedClear_ || liveCount_ == 0) {
++                if (liveStop_ || liveNeedClear_ || liveCount_ == 0 || liveUnits_.empty()) {
+                     pthread_mutex_unlock(&liveMutex_);
+                     continue;
+                 }
+             }
+-            size_t take = std::min(liveCount_, (size_t)BUFFEREDTSPACKETSSIZE);
+-            take = (take / TS_SIZE) * TS_SIZE;
+-            if (take == 0) {
++            /* Take whole units so an atomic Audio-PES is NEVER split across two SHM writes
++             * or interrupted mid-PES by a generation change. */
++            size_t take = 0;
++            while (unitsTaken < liveUnits_.size()) {
++                const LiveUnit &u = liveUnits_[unitsTaken];
++                if (u.len == 0) {
++                    ++unitsTaken;
++                    continue;
++                }
++                if (take == 0) {
++                    if ((size_t)u.len > kMaxChunk) {
++                        take = (kMaxChunk / TS_SIZE) * TS_SIZE;
++                        break;
++                    }
++                    take = u.len;
++                    ++unitsTaken;
++                    if (u.atomic || take >= (size_t)BUFFEREDTSPACKETSSIZE)
++                        break;
++                } else {
++                    if (take + (size_t)u.len > (size_t)BUFFEREDTSPACKETSSIZE)
++                        break;
++                    take += u.len;
++                    ++unitsTaken;
++                    if (u.atomic)
++                        break;
++                }
++            }
++            if (take == 0 || take > liveCount_) {
++                liveHead_ = liveTail_ = liveCount_ = 0;
++                liveUnits_.clear();
+                 pthread_mutex_unlock(&liveMutex_);
+                 continue;
+             }
+             size_t first = std::min(take, cap - liveTail_);
+-            memcpy(chunk, &liveRing_[liveTail_], first);
++            memcpy(&chunk[0], &liveRing_[liveTail_], first);
+             if (take > first)
+-                memcpy(chunk + first, &liveRing_[0], take - first);
++                memcpy(&chunk[first], &liveRing_[0], take - first);
+             sendLen = (int)take;
+             gen = liveGen_;
+             vpid = liveVpid_;
+             apid = liveApid_;
+             pthread_mutex_unlock(&liveMutex_);
+ 
+-            bool ok = videoPlayer_ && videoPlayer_->PlayTsPacket(chunk, sendLen, vpid, apid);
++            bool ok = videoPlayer_ && videoPlayer_->PlayTsPacket(&chunk[0], sendLen, vpid, apid);
+             pthread_mutex_lock(&liveMutex_);
+             if (ok) {
+                 if (gen == liveGen_ && liveCount_ >= (size_t)sendLen) {
+                     liveTail_ = (liveTail_ + (size_t)sendLen) % cap;
+                     liveCount_ -= (size_t)sendLen;
++                    size_t rem = (size_t)sendLen;
++                    while (rem > 0 && !liveUnits_.empty()) {
++                        if (liveUnits_.front().len <= rem) {
++                            rem -= liveUnits_.front().len;
++                            liveUnits_.pop_front();
++                        } else {
++                            liveUnits_.front().len -= (uint32_t)rem;
++                            rem = 0;
++                        }
++                    }
+                 }
+                 if (liveCount_ == 0)
+                     liveFlushNow_ = false;
+@@ -915,8 +983,11 @@
+                 cMutexLock lock(&tsSyncMutex_);
+                 size_t avail = tsStageBuf_.size();
+                 size_t minSend = force ? (size_t)TS_SIZE : (size_t)BUFFEREDTSPACKETSSIZE;
+-                if (avail < minSend)
+-                    return avail == 0;
++                if (avail < minSend) {
++                    if (!force || avail > 0)
++                        return avail == 0;
++                    break;
++                }
+                 size_t take = std::min(avail, (size_t)BUFFEREDTSPACKETSSIZE);
+                 take = (take / TS_SIZE) * TS_SIZE;
+                 if (take == 0)
+@@ -936,9 +1007,35 @@
+                 if (gen == tsStageGen_ && tsStageBuf_.size() >= (size_t)sendLen)
+                     tsStageBuf_.erase(tsStageBuf_.begin(), tsStageBuf_.begin() + sendLen);
+                 if (tsStageBuf_.empty())
+-                    return true;
++                    break;
++            }
++        }
++        if (force) {
++            std::vector<uchar> tailAudio;
++            int vpid = 0, apid = 0;
++            {
++                cMutexLock lock(&tsSyncMutex_);
++                if (audioPesActive_ && audioPesExpected_ == 0 && !audioPesBuf_.empty()) {
++                    tailAudio.swap(audioPesBuf_);
++                    apid = audioPesPid_ ? audioPesPid_ : playAudioPid_;
++                    vpid = playVideoPid_ ? playVideoPid_ : PatPmtParser()->Vpid();
++                    ResetAudioPesLocked();
++                }
++            }
++            if (!tailAudio.empty()) {
++                if (!videoPlayer_ || !videoPlayer_->PlayTsPacket(&tailAudio[0], (int)tailAudio.size(), vpid, apid)) {
++                    HdCommChannel::NoteDataWaiting();
++                    cMutexLock lock(&tsSyncMutex_);
++                    if (!audioPesActive_) {
++                        audioPesBuf_.swap(tailAudio);
++                        audioPesExpected_ = 0;
++                        audioPesActive_ = true;
++                    }
++                    return false;
++                }
+             }
+         }
++        return true;
+     }
+ 
+     bool ReelBoxDevice::SendOrStageReplayTs(const uchar *pkt, int vpid, int apid, bool flushNow)
+@@ -987,6 +1084,26 @@
+         return true;
+     }
+ 
++    bool ReelBoxDevice::SendReplayAtomicGroup(const uchar *data, int length, int vpid, int apid)
++    {
++        if (!data || length <= 0)
++            return true;
++        bool needFlush = false;
++        {
++            cMutexLock lock(&tsSyncMutex_);
++            needFlush = !tsStageBuf_.empty();
++        }
++        if (needFlush && !FlushReplayStage(true))
++            return false;
++        if (!HdCommChannel::chStream1.HasRoom(std::max(length + 4096, 65536), 6))
++            return false;
++        if (!videoPlayer_ || !videoPlayer_->PlayTsPacket(const_cast<uchar *>(data), length, vpid, apid)) {
++            HdCommChannel::NoteDataWaiting();
++            return false;
++        }
++        return true;
++    }
++
+     void ReelBoxDevice::PollMainThreadHook()
+     {
+         if (HdCommChannel::IsCardHealthy()) {
+@@ -1552,6 +1669,7 @@
+                        if (pid != playAudioPid_) {
+                                radioPidChanged = (playVideoPid_ == 0 && playAudioPid_ != 0);
+                                playAudioPid_ = pid;
++                               ResetAudioPesLocked();
+                        }
+                        vpid = playVideoPid_ ? playVideoPid_ : PatPmtParser()->Vpid();
+                }
+@@ -1569,13 +1687,90 @@
+                /* Radio (no video PID) flushes immediately so short clips and live radio play at once. */
+                bool flushNow = (vpid == 0);
+                bool isReplay = useHDExtension_ && Replaying() && !Transferring();
+-               if (isReplay) {
++               if (useHDExtension_) {
+                        for (int pos = 0; pos + TS_SIZE <= Length; pos += TS_SIZE) {
+-                               if (!SendOrStageReplayTs(Data + pos, vpid, pid, flushNow))
++                               if (isReplay && !HdCommChannel::chStream1.HasRoom(65536, 6))
+                                        return pos;
++
++                               const uchar *pkt = Data + pos;
++                               if (pkt[0] != TS_SYNC_BYTE)
++                                       continue;
++
++                               std::vector<uchar> readyPes;
++                               int pktPid = TsPid(pkt);
++                               {
++                                       cMutexLock lock(&tsSyncMutex_);
++                                       if (TsError(pkt)) {
++                                               ResetAudioPesLocked();
++                                               continue;
++                                       }
++                                       if (TsIsScrambled(pkt) || !TsHasPayload(pkt))
++                                               continue;
++                                       if (pktPid != audioPesPid_) {
++                                               ResetAudioPesLocked();
++                                               audioPesPid_ = pktPid;
++                                       }
++                                       int off = TsPayloadOffset(pkt);
++                                       if (off >= TS_SIZE)
++                                               continue;
++                                       int plen = TS_SIZE - off;
++                                       bool pusi = TsPayloadStart(pkt);
++                                       int cc = TsContinuityCounter(pkt);
++
++                                       if (pusi) {
++                                               if (audioPesActive_ && audioPesExpected_ == 0 && !audioPesBuf_.empty())
++                                                       readyPes.swap(audioPesBuf_);
++                                               ResetAudioPesLocked();
++
++                                               const uchar *pay = pkt + off;
++                                               if (plen >= 9 && pay[0] == 0x00 && pay[1] == 0x00 && pay[2] == 0x01) {
++                                                       uchar sid = pay[3];
++                                                       bool validSid = (sid == 0xBD || (sid >= 0xC0 && sid <= 0xDF) || sid == 0xFD);
++                                                       int pesLen = ((int)pay[4] << 8) | (int)pay[5];
++                                                       int expected = (pesLen > 0) ? (6 + pesLen) : 0;
++                                                       if (validSid && expected <= 32768) {
++                                                               audioPesBuf_.insert(audioPesBuf_.end(), pkt, pkt + TS_SIZE);
++                                                               audioPesHave_ = plen;
++                                                               audioPesExpected_ = expected;
++                                                               audioPesLastCc_ = cc;
++                                                               audioPesActive_ = true;
++                                                               if (audioPesExpected_ > 0 && audioPesHave_ >= audioPesExpected_) {
++                                                                       if (readyPes.empty())
++                                                                               readyPes.swap(audioPesBuf_);
++                                                                       ResetAudioPesLocked();
++                                                               }
++                                                       }
++                                               }
++                                       } else if (audioPesActive_) {
++                                               if (cc == audioPesLastCc_) {
++                                                       /* Duplicate TS packet per ISO 13818-1: ignore without breaking PES. */
++                                               } else if (cc != ((audioPesLastCc_ + 1) & 0x0F)) {
++                                                       /* CC gap (e.g. mcli overflow): discard corrupted Audio-PES so
++                                                        * hdplayer3 audio_parse never loses frame alignment (false AAC lock). */
++                                                       ResetAudioPesLocked();
++                                               } else {
++                                                       audioPesBuf_.insert(audioPesBuf_.end(), pkt, pkt + TS_SIZE);
++                                                       audioPesHave_ += plen;
++                                                       audioPesLastCc_ = cc;
++                                                       if (audioPesExpected_ > 0 && audioPesHave_ >= audioPesExpected_) {
++                                                               readyPes.swap(audioPesBuf_);
++                                                               ResetAudioPesLocked();
++                                                       } else if (audioPesBuf_.size() >= 32768) {
++                                                               ResetAudioPesLocked();
++                                                       }
++                                               }
++                                       }
++                               }
++
++                               if (!readyPes.empty()) {
++                                       if (isReplay) {
++                                               if (!SendReplayAtomicGroup(&readyPes[0], (int)readyPes.size(), vpid, pktPid))
++                                                       return pos;
++                                       } else {
++                                               EnqueueLiveTs(&readyPes[0], (int)readyPes.size(), vpid, pktPid, flushNow, true);
++                                       }
++                               }
+                        }
+-               } else if (useHDExtension_) {
+-                       EnqueueLiveTs(Data, Length, vpid, pid, flushNow);
+                }
+ 
+                if (!audioPlayerBsp_)
+diff -ruN a/ReelBoxDevice.h b/ReelBoxDevice.h
+--- a/ReelBoxDevice.h	2026-12-27 10:31:30.874634827 +0100
++++ b/ReelBoxDevice.h	2026-12-27 10:31:30.938634713 +0100
+@@ -46,6 +46,7 @@
+ #include <vdr/reelboxbase.h>
+ #endif
+ 
++#include <deque>
+ #include <memory>
+ #include <pthread.h>
+ #include <stdint.h>
+@@ -54,7 +55,7 @@
+ #include <vdr/status.h>
+ 
+ #define BUFFEREDTSPACKETSSIZE          64*TS_SIZE //size of ts buffered packets before sending to eHD
+-#define LIVE_RING_CAPACITY             (2720 * TS_SIZE) // ~512 KiB bounded live-TV queue
++#define LIVE_RING_CAPACITY             (10880 * TS_SIZE) // ~2 MiB bounded live-TV queue
+ 
+ namespace Reel
+ {
+@@ -199,6 +200,12 @@
+         bool            liveNeedClear_;
+         bool            liveFlushNow_;
+         std::vector<uchar> liveRing_;
++        struct LiveUnit {
++            uint32_t len;
++            bool     atomic;
++        };
++        std::deque<LiveUnit> liveUnits_;
++        int64_t         lastOverflowClearMs_;
+         size_t          liveHead_;
+         size_t          liveTail_;
+         size_t          liveCount_;
+@@ -217,6 +224,14 @@
+         std::vector<uchar> pesHeadPkts_;
+         int64_t         lastVideoPts_;
+ 
++        /* Atomic complete Audio-PES assembler (prevents hdplayer3 af.framep desync / false AAC lock). */
++        std::vector<uchar> audioPesBuf_;
++        int             audioPesExpected_;
++        int             audioPesHave_;
++        int             audioPesLastCc_;
++        int             audioPesPid_;
++        bool            audioPesActive_;
++
+         /* Compact toggleable switch-time log (protected by tsSyncMutex_). */
+         bool            traceActive_;
+         int             traceChannelNum_;
+@@ -229,6 +244,7 @@
+         ReelBoxDevice &operator=(ReelBoxDevice const &); // Forbid copy assignment.
+ 
+         static void OnCardSyncReset();
++        void ResetAudioPesLocked();
+         void ResetVideoSync();
+         void BeginSwitchTraceLocked(int chNum, const char *chName, int64_t nowMs);
+         void CheckSwitchProgressLocked(int64_t nowMs);
+@@ -238,9 +254,10 @@
+         void StartLiveThread();
+         void StopLiveThread();
+         void ClearLiveQueue(bool requestPlayerClear = false);
+-        bool EnqueueLiveTs(const uchar *data, int length, int vpid, int apid, bool flushNow);
++        bool EnqueueLiveTs(const uchar *data, int length, int vpid, int apid, bool flushNow, bool atomic = false);
+         bool FlushReplayStage(bool force);
+         bool SendOrStageReplayTs(const uchar *pkt, int vpid, int apid, bool flushNow);
++        bool SendReplayAtomicGroup(const uchar *data, int length, int vpid, int apid);
+         void ClearReplayStage();
+         void OnLiveOverflow();
+         void PlayAudioVideoPesPacket(Byte const *data, Int length);

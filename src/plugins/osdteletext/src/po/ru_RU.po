@@ -1,0 +1,297 @@
+# VDR plugin language source file.
+# Copyright (C) 2007 Klaus Schmidinger <Klaus.Schmidinger@tvdr.de>
+# This file is distributed under the same license as the VDR package.
+# Vyacheslav Dikonov <sdiconov@mail.ru>, 2004
+# Oleg Roitburd <oleg@roitburd.de>, 2008
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: VDR 1.5.7\n"
+"Report-Msgid-Bugs-To: <see README>\n"
+"POT-Creation-Date: 2021-12-11 18:04+0100\n"
+"PO-Revision-Date: 2008-12-30 13:52+0100\n"
+"Last-Translator: Andrey Pridvorov <ua0lnj@bk.ru>\n"
+"Language-Team: Russian <vdr@linuxtv.org>\n"
+"Language: ru\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Switch to"
+msgstr ""
+
+msgid "Channel"
+msgstr ""
+
+msgid "without"
+msgstr ""
+
+msgid "Teletext"
+msgstr "Телетекст"
+
+msgid "live"
+msgstr ""
+
+msgid "Switch back to live"
+msgstr ""
+
+msgid "Tuner available"
+msgstr ""
+
+msgid "display current pages"
+msgstr ""
+
+msgid "Tuner busy"
+msgstr ""
+
+msgid "display cached pages"
+msgstr ""
+
+msgid "cached"
+msgstr ""
+
+msgid "Channel Tuning Successful"
+msgstr ""
+
+msgid "Channel Tuning Not Successful"
+msgstr ""
+
+msgid "No Free Tuner Found - Use Cache Only"
+msgstr ""
+
+msgid "*** Config mode is not supported in 24-line mode ***"
+msgstr ""
+
+msgid "Hotkey level change is not supported in 24-line mode"
+msgstr ""
+
+msgid "Hotkey levels are disabled"
+msgstr ""
+
+msgid "Hotkey levels are not active"
+msgstr ""
+
+msgid "OSD presets are disabled"
+msgstr ""
+
+msgid "OSD presets are not active"
+msgstr ""
+
+msgid "Channel (press OK): "
+msgstr "Канал (Нажмите ОК)"
+
+msgid "Channels"
+msgstr ""
+
+msgid "with"
+msgstr ""
+
+msgid "Page"
+msgstr "Страница"
+
+msgid "in cache"
+msgstr ""
+
+msgid "not found"
+msgstr "не найдена"
+
+msgid "please wait"
+msgstr ""
+
+msgid "Displays teletext on the OSD"
+msgstr "Показ телетекста в OSD"
+
+msgid "Zoom"
+msgstr "увеличить"
+
+msgid "Half page"
+msgstr "пол-страницы"
+
+msgid "Change channel"
+msgstr "переключить канал"
+
+msgid "Switch background"
+msgstr "Переключить фон"
+
+msgid "Config"
+msgstr ""
+
+msgid "Footer Line"
+msgstr ""
+
+msgid "Answer"
+msgstr ""
+
+msgid "Pause"
+msgstr ""
+
+msgid "Hotkey Level+"
+msgstr ""
+
+msgid "Hotkey Level-"
+msgstr ""
+
+msgid "OSD Preset+"
+msgstr ""
+
+msgid "OSD Preset-"
+msgstr ""
+
+msgid "Jump to..."
+msgstr "перейти к..."
+
+msgid "Latin 1"
+msgstr "Латин. 1"
+
+msgid "Latin 2"
+msgstr "Латин. 2"
+
+msgid "Latin 3"
+msgstr "Латин. 3"
+
+msgid "Latin 4"
+msgstr "Латин. 4"
+
+msgid "Cyrillic"
+msgstr "Кириллич."
+
+msgid "Reserved"
+msgstr "Резерв"
+
+msgid "Greek"
+msgstr "Греческ."
+
+msgid "Arabic"
+msgstr "Арабск."
+
+msgid "Hebrew"
+msgstr "Иврит"
+
+msgid "Hotkeys"
+msgstr ""
+
+msgid "None"
+msgstr ""
+
+msgid "Hotkeys+Stdkeys"
+msgstr ""
+
+msgid "Hide mainmenu entry"
+msgstr "Скрыть в главном меню"
+
+msgid "Show clock"
+msgstr "Показывать часы"
+
+msgid "Auto-update pages"
+msgstr "Автообновление страниц"
+
+msgid "G0 code block"
+msgstr "G0 кодировка"
+
+msgid "G2 code block"
+msgstr "G2 кодировка"
+
+msgid "16-Color Mode"
+msgstr ""
+
+msgid "max"
+msgstr ""
+
+msgid "Presets"
+msgstr ""
+
+msgid "visible"
+msgstr ""
+
+msgid "OSD left (%)"
+msgstr ""
+
+msgid "OSD top (%)"
+msgstr ""
+
+msgid "OSD width (%)"
+msgstr ""
+
+msgid "OSD height (%)"
+msgstr ""
+
+msgid "OSD frame pixel"
+msgstr ""
+
+msgid "Text Font"
+msgstr "Шрифт"
+
+msgid "Text Vertical Offset"
+msgstr ""
+
+msgid "Background transparency"
+msgstr "Прозрачность фона"
+
+msgid "Key bindings"
+msgstr "Привязка кнопок"
+
+msgid "Levels"
+msgstr ""
+
+msgid "Level"
+msgstr ""
+
+msgid "  Page number"
+msgstr "  Номер страницы"
+
+msgid "Half Page"
+msgstr ""
+
+msgid "ChangeChan"
+msgstr ""
+
+msgid "SwitchBack"
+msgstr ""
+
+msgid "FooterLine"
+msgstr ""
+
+msgid "HkLevel+"
+msgstr ""
+
+msgid "HkLevel-"
+msgstr ""
+
+msgid "Preset+"
+msgstr ""
+
+msgid "Preset-"
+msgstr ""
+
+msgid "Left"
+msgstr ""
+
+msgid "Top"
+msgstr ""
+
+msgid "Width"
+msgstr ""
+
+msgid "Height"
+msgstr ""
+
+msgid "Frame"
+msgstr ""
+
+msgid "TxVoffset"
+msgstr ""
+
+msgid "BackTrans"
+msgstr ""
+
+#~ msgid "OSD height"
+#~ msgstr "Высота меню"
+
+#~ msgid "OSD width"
+#~ msgstr "Ширина меню"
+
+#~ msgid "OSD horizontal align"
+#~ msgstr "Горизонтальное положение OSD"
+
+#~ msgid "OSD vertical align"
+#~ msgstr "Вертикальное положение OSD"

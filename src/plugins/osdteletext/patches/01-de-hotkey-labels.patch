@@ -1,0 +1,25 @@
+diff -ruN tt-orig/po/de_DE.po tt-new/po/de_DE.po
+--- a/po/de_DE.po	2026-12-08 06:38:16.000000000 +0100
++++ b/po/de_DE.po	2026-12-26 23:59:31.207262221 +0100
+@@ -218,7 +218,7 @@
+ msgstr "OSD Rahmen Pixel"
+ 
+ msgid "Text Font"
+-msgstr "Zeichensatz"
++msgstr "Schrift"
+ 
+ msgid "Text Vertical Offset"
+ msgstr "Text vertikaler Offset"
+@@ -245,10 +245,10 @@
+ msgstr "KanalWechs"
+ 
+ msgid "SwitchBack"
+-msgstr "Hintergrund"
++msgstr "Deckkraft"
+ 
+ msgid "FooterLine"
+-msgstr "Fusszeile"
++msgstr "Fußzeile"
+ 
+ msgid "HkLevel+"
+ msgstr "HkEbene+"

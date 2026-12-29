@@ -1,0 +1,66 @@
+#!/bin/sh
+# Erkennt Hauptplatine (Kontron KT690/mITX, ältere Kontron 986LCD-M/mITX, AVG III),
+# Frontpanel-Anschluss (ttyS1 vs. ttyS2 nach outputs/reelvdr/src/sbin/dev_frontpanel.sh),
+# HD-Karte (PCI 1905:8100), CPU, RAM und Abweichungen von der geprüften Referenzausstattung.
+set -u
+
+has_pci() {
+    want_v="$1"
+    want_d="$2"
+    for d in /sys/bus/pci/devices/*; do
+        [ -r "$d/vendor" ] && [ -r "$d/device" ] || continue
+        if [ "$(cat "$d/vendor" 2>/dev/null)" = "$want_v" ] && [ "$(cat "$d/device" 2>/dev/null)" = "$want_d" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+board_id="unknown"
+board_name="Unbekannte Hauptplatine"
+panel_dev="/dev/ttyS1"
+wdt_mod="sp5100_tco"
+board_supported="unbekannt"
+
+if has_pci "0x1002" "0x7910"; then
+    board_id="1002:7910"
+    board_name="Kontron KT690/mITX (ReelBox Avantgarde II, AMD RS690)"
+    panel_dev="/dev/ttyS1"
+    wdt_mod="sp5100_tco"
+    board_supported="geprueft"
+elif has_pci "0x8086" "0x27a0"; then
+    board_id="8086:27a0"
+    board_name="Kontron 986LCD-M/mITX (ältere ReelBox Avantgarde, Intel 945GM)"
+    panel_dev="/dev/ttyS2"
+    wdt_mod="iTCO_wdt"
+    board_supported="ungeprueft_belegt"
+elif has_pci "0x8086" "0x0709"; then
+    board_id="8086:0709"
+    board_name="ReelBox Avantgarde III / ICE (nicht unterstützt)"
+    panel_dev="/dev/ttyS0"
+    wdt_mod="softdog"
+    board_supported="nicht_unterstuetzt"
+fi
+
+hd_card=0
+if has_pci "0x1905" "0x8100" || [ -r /run/mock_ehd.env ]; then
+    hd_card=1
+fi
+
+ram_mib=$(awk '/^MemTotal:/ { printf "%d", int($2/1024) }' /proc/meminfo 2>/dev/null || echo 0)
+cpu_model=$(awk -F': ' '/^model name/ { print $2; exit }' /proc/cpuinfo 2>/dev/null || echo "unbekannt")
+
+mkdir -p /run
+printf '%s\n' "$panel_dev" >/run/hw.panel_dev
+printf '%s\n' "$wdt_mod" >/run/hw.wdt_mod
+{
+    printf 'board_id=%s\n' "$board_id"
+    printf 'board_name=%s\n' "$board_name"
+    printf 'board_supported=%s\n' "$board_supported"
+    printf 'panel_dev=%s\n' "$panel_dev"
+    printf 'wdt_mod=%s\n' "$wdt_mod"
+    printf 'hd_card=%s\n' "$hd_card"
+    printf 'ram_mib=%s\n' "$ram_mib"
+    printf 'cpu_model=%s\n' "$cpu_model"
+} >/run/hw.status.tmp && mv -f /run/hw.status.tmp /run/hw.status
+exit 0

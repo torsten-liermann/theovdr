@@ -1,0 +1,262 @@
+#!/bin/sh
+# ReelBox Avantgarde II – „Fuer Weitergabe zuruecksetzen“ (Festplattenbetrieb).
+#
+# Wird erst nach zweifacher Bestaetigung im TV-Dialog (avgsetup) aufgerufen.
+# Regeln R1-R3:
+#   - Verweigert den Lauf ohne --confirmed-twice, bei laufender Aufnahme oder bei
+#     unklarem Plattenzustand (R1: storage.mode != hdd, fehlende/abweichende
+#     avg.format oder .disk-pair-id).
+#   - Keine Fehlerunterdrueckung (|| :) in den Loesch-, Neuaufbau- und Pruefschritten
+#     auf Partition 2 oder bei der Startpartitions-Pruefung (R3).
+#   - Loescht saemtliche persoenlichen Daten und 378-Altdaten (/aufnahme/plan,
+#     /aufnahme/video, /aufnahme/vdr-video, /aufnahme/vdr, /aufnahme/.diagnose,
+#     Kopplungen, NAS-Zugangsdaten, Protokolle, EPG, Favoriten, Timer, Suchtimer),
+#     erhaelt ausschliesslich avg.format und die interne Plattenkennung .disk-pair-id,
+#     stellt Werkseinstellungen her und startet VDR direkt in die Ersteinrichtung.
+set -eu
+umask 022
+
+if [ "${1:-}" != "--confirmed-twice" ]; then
+    echo "avg-factory-reset: Abbruch – erfordert explizite zweifache Bestaetigung (--confirmed-twice)" >&2
+    exit 64
+fi
+
+stamp() {
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+    msg="[$up] avg-factory-reset: $*"
+    printf '%s\n' "$msg"
+    printf '%s\n' "$msg" >>/run/log/boot.log 2>/dev/null || :
+    logger -t avg-factory-reset "$*" 2>/dev/null || :
+}
+
+# 1. Keine laufende Aufnahme (Dateimarker + SVDRP LSTT)
+for rf in /run/avgpanel/recordings/*; do
+    if [ -f "$rf" ]; then
+        stamp "ABBRUCH: Laufende Aufnahme erkannt ($rf)"
+        exit 10
+    fi
+done
+svdrp_lstt=$(printf 'LSTT\r\nQUIT\r\n' | timeout 3 nc -w 2 127.0.0.1 26419 2>/dev/null | tr -d '\r' || true)
+if [ -n "$svdrp_lstt" ] && ! printf '%s\n' "$svdrp_lstt" | grep -q '^550 '; then
+    active_rec=$(printf '%s\n' "$svdrp_lstt" | awk -F: 'BEGIN{c=0} /^250[- ]/{s=$1; sub(/^250[- ][0-9]+ /,"",s); f=s+0; if (int(f/8)%2==1) c++} END{print c}')
+    if [ "${active_rec:-0}" -gt 0 ]; then
+        stamp "ABBRUCH: Aktiver Aufnahme-Timer in VDR (active_rec=$active_rec)"
+        exit 10
+    fi
+fi
+
+# 2. Betriebsart pruefen: Festplatte (hdd) vs. RAM-Notbetrieb
+STORAGE_MODE=$(cat /run/storage.mode 2>/dev/null || echo "ram")
+if [ "$STORAGE_MODE" != "hdd" ]; then
+    # Im reinen RAM-Betrieb nur RAM-Zustand zuruecksetzen, Platte (ro) nie anruehren!
+    stamp "RAM-Modus erkannt (storage.mode=$STORAGE_MODE) – setze RAM-Konfiguration auf Werk zurueck"
+    : >/run/vdr.resetting
+    : >/run/vdr.restart_requested
+    if [ -r /run/vdr/vdr.pid ]; then
+        vpid=$(cat /run/vdr/vdr.pid 2>/dev/null || :)
+        [ -n "$vpid" ] && kill -TERM "$vpid" 2>/dev/null || :
+        i=0
+        while [ -n "$vpid" ] && kill -0 "$vpid" 2>/dev/null && [ "$i" -lt 40 ]; do
+            usleep 200000 2>/dev/null || sleep 1
+            i=$((i + 1))
+        done
+        [ -n "$vpid" ] && kill -0 "$vpid" 2>/dev/null && kill -KILL "$vpid" 2>/dev/null || :
+    fi
+    rm -rf /run/vdr/cfg/* /run/vdr/cfg/.[!.]* /run/vdr/video/* /run/vdr/cache/* /run/vdr-vtx/* \
+           /run/avgphone/* /run/stillstand/* /run/net/protokoll/* /run/ipv4.profile 2>/dev/null || :
+    mkdir -p /run/vdr/cfg /run/vdr/video /run/vdr/cache
+    cp -f /etc/vdr/setup.conf.factory /run/vdr/cfg/setup.conf
+    for f in commands.conf keymacros.conf remote.conf sources.conf svdrphosts.conf diseqc.conf scr.conf folders.conf; do
+        [ -r "/etc/vdr/$f" ] && cp -f "/etc/vdr/$f" "/run/vdr/cfg/$f"
+    done
+    : >/run/vdr/cfg/channels.conf
+    : >/run/vdr/cfg/timers.conf
+    : >/run/vdr/cfg/epgsearch.conf
+    printf '1\n' >/run/vdr/cfg/.first-setup-pending
+    rm -f /run/vdr.resetting
+    stamp "RAM-Werkseinstellungen wiederhergestellt – Ersteinrichtung startet"
+    exit 0
+fi
+
+# 3. Strenge R1-Vorpruefung fuer Partition 2 (/aufnahme)
+if ! grep -q ' /aufnahme ext4 rw,' /proc/mounts; then
+    stamp "ABBRUCH (R1): /aufnahme ist nicht als beschreibbares ext4 eingehaengt"
+    exit 11
+fi
+if [ ! -f /aufnahme/avg.format ] || [ -L /aufnahme/avg.format ]; then
+    stamp "ABBRUCH (R1): /aufnahme/avg.format fehlt oder ist ein Verweis"
+    exit 12
+fi
+if [ ! -f /aufnahme/vdr/.disk-pair-id ] || [ -L /aufnahme/vdr/.disk-pair-id ]; then
+    stamp "ABBRUCH (R1): /aufnahme/vdr/.disk-pair-id fehlt oder ist ein Verweis"
+    exit 13
+fi
+PAIR_ID=$(tr -d '\r\n' </aufnahme/vdr/.disk-pair-id)
+case "$PAIR_ID" in
+    ""|*[!0-9A-Fa-f-]*)
+        stamp "ABBRUCH (R1): Ungueltige .disk-pair-id"
+        exit 13
+        ;;
+esac
+if [ -r /run/boot.pair_id ]; then
+    BOOT_PAIR=$(tr -d '\r\n' </run/boot.pair_id)
+    if [ "$PAIR_ID" != "$BOOT_PAIR" ]; then
+        stamp "ABBRUCH (R1): .disk-pair-id stimmt nicht mit Startpartition ueberein"
+        exit 14
+    fi
+fi
+
+# 4. VDR, Web-App und NAS-Helfer geordnet anhalten (kein Schreibzugriff waehrend Loeschung)
+stamp "Starte vollstaendiges Zuruecksetzen fuer Weitergabe (PAIR_ID erhalten)"
+: >/run/vdr.resetting
+: >/run/vdr.restart_requested
+
+stop_pid_file() {
+    pf="$1"
+    [ -r "$pf" ] || return 0
+    pid=$(cat "$pf" 2>/dev/null || :)
+    case "$pid" in ''|*[!0-9]*) return 0 ;; esac
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -TERM "$pid" 2>/dev/null || :
+        w=0
+        while kill -0 "$pid" 2>/dev/null && [ "$w" -lt 35 ]; do
+            usleep 200000 2>/dev/null || sleep 1
+            w=$((w + 1))
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -KILL "$pid" 2>/dev/null || :
+            sleep 1
+        fi
+    fi
+}
+
+stop_pid_file /run/vdr/vdr.pid
+stop_pid_file /run/avgphone.pid
+stop_pid_file /run/avgphone-nas.pid
+
+# 5. NAS- und 378-Bind-Mounts sauber aushaengen, damit /aufnahme/plan, /aufnahme/video
+#    und /aufnahme/vdr-video restlos entfernt werden koennen
+for mp in /aufnahme/vdr-video/NAS /run/vdr/video/NAS /run/avg-nas /run/archiv-378-ro/plan /run/archiv-378-ro/video; do
+    if grep -q " $mp " /proc/mounts; then
+        umount "$mp"
+    fi
+done
+
+# 6. Alle persoenlichen Daten und 378-Altdaten auf Partition 2 (/aufnahme) restlos loeschen
+#    Ausschliesslich lost+found und avg.format bleiben bestehen!
+for entry in /aufnahme/* /aufnahme/.[!.]* /aufnahme/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    base=${entry##*/}
+    case "$base" in
+        lost+found|avg.format) continue ;;
+    esac
+    rm -rf "$entry"
+done
+sync
+
+# 7. Saubere Werkseinstellungen unter /aufnahme/vdr und leeres /aufnahme/vdr-video aufbauen
+mkdir -p /aufnahme/vdr /aufnahme/vdr/themes /aufnahme/vdr/plugins/epgsearch \
+         /aufnahme/vdr/plugins/streamdev-server /aufnahme/vdr-video
+
+printf '%s\n' "$PAIR_ID" >/aufnahme/vdr/.disk-pair-id
+chmod 0644 /aufnahme/vdr/.disk-pair-id
+
+cp -f /etc/vdr/setup.conf.factory /aufnahme/vdr/setup.conf
+chmod 0644 /aufnahme/vdr/setup.conf
+
+for f in commands.conf keymacros.conf remote.conf sources.conf svdrphosts.conf diseqc.conf scr.conf folders.conf; do
+    if [ -r "/etc/vdr/$f" ]; then
+        cp -f "/etc/vdr/$f" "/aufnahme/vdr/$f"
+        chmod 0644 "/aufnahme/vdr/$f"
+    fi
+done
+if [ -d /etc/vdr/themes ]; then
+    for tf in /etc/vdr/themes/*.theme; do
+        [ -r "$tf" ] && cp -f "$tf" /aufnahme/vdr/themes/
+    done
+fi
+if [ -d /etc/vdr/plugins/streamdev-server ]; then
+    for sf in /etc/vdr/plugins/streamdev-server/*; do
+        [ -r "$sf" ] && cp -f "$sf" /aufnahme/vdr/plugins/streamdev-server/
+    done
+fi
+
+: >/aufnahme/vdr/channels.conf
+: >/aufnahme/vdr/timers.conf
+: >/aufnahme/vdr/epgsearch.conf
+: >/aufnahme/vdr/reccmds.conf
+
+# Saubere leere Migrations-Zustandsdatei (+ .bak) anlegen, damit beim naechsten Start
+# avg-migrate-std keinen 378-Erstlauf startet und die Werkseinstellungen unveraendert bleiben
+cat >/aufnahme/vdr/migration-378.state.json <<'EOF'
+{
+  "version": 3,
+  "base_config_done": true,
+  "seen_recordings": {},
+  "timers_fingerprint": ""
+}
+EOF
+cp -f /aufnahme/vdr/migration-378.state.json /aufnahme/vdr/migration-378.state.json.bak
+chmod 0644 /aufnahme/vdr/migration-378.state.json /aufnahme/vdr/migration-378.state.json.bak
+
+# Ersteinrichtung fuer den naechsten VDR-Start (sofort und nach Neustart) vormerken
+printf '1\n' >/aufnahme/vdr/.first-setup-pending
+chmod 0644 /aufnahme/vdr/.first-setup-pending
+
+# 8. Fluechtige persoenliche Reste im RAM loeschen
+rm -rf /run/vdr/cache/* /run/vdr-vtx/* /run/stillstand/* /run/net/protokoll/* \
+       /run/avgphone/sessions.json /run/avgphone/pair.pin /run/avgphone/pair.qr \
+       /run/ipv4.profile /run/storage.migration_notice 2>/dev/null || :
+sync
+
+# 9. Selbstpruefung Partition 2: Keine persoenlichen Daten oder 378-Altdaten mehr vorhanden!
+for forbidden in /aufnahme/plan /aufnahme/video /aufnahme/.diagnose \
+                 /aufnahme/vdr/avgphone /aufnahme/vdr/nas /aufnahme/vdr/protokoll \
+                 /aufnahme/vdr/epg.data /aufnahme/vdr/.lan-seen-ok /aufnahme/vdr/boot-health.state; do
+    if [ -e "$forbidden" ] || [ -L "$forbidden" ]; then
+        stamp "FEHLER: Unerwarteter Rest nach Zuruecksetzen gefunden: $forbidden"
+        exit 20
+    fi
+done
+if [ -n "$(ls -A /aufnahme/vdr-video)" ]; then
+    stamp "FEHLER: /aufnahme/vdr-video ist nach Zuruecksetzen nicht leer"
+    exit 21
+fi
+test ! -s /aufnahme/vdr/channels.conf
+test ! -s /aufnahme/vdr/timers.conf
+test ! -s /aufnahme/vdr/epgsearch.conf
+test -f /aufnahme/vdr/.first-setup-pending
+test "$(tr -d '\r\n' </aufnahme/vdr/.disk-pair-id)" = "$PAIR_ID"
+
+# 10. Lesende Pruefung der Startpartition (sda1) auf persoenliche/Entwickler-Reste
+boot_audit="unbekannt"
+bdev=$(cat /run/boot.dev 2>/dev/null || :)
+if [ -n "$bdev" ] && [ -b "$bdev" ]; then
+    mkdir -p /run/boot-audit
+    if mount -t vfat -o codepage=437,iocharset=iso8859-1,ro,nosuid,nodev,noexec "$bdev" /run/boot-audit; then
+        boot_findings=""
+        for p in /run/boot-audit/AVGH.GZ /run/boot-audit/avgh.gz \
+                 /run/boot-audit/boot/syslinux/reelbox.cfg \
+                 /run/boot-audit/BOOT/ORIG378.SHA; do
+            [ -e "$p" ] && boot_findings="${boot_findings} ${p#/run/boot-audit/}"
+        done
+        for p in $(find /run/boot-audit -maxdepth 3 \( -iname '*.log' -o -iname '*ssh*' -o -iname '*operator*' -o -iname '*smb*' -o -iname '*session*' \) 2>/dev/null); do
+            boot_findings="${boot_findings} ${p#/run/boot-audit/}"
+        done
+        umount /run/boot-audit
+        if [ -z "$boot_findings" ]; then
+            boot_audit="sauber"
+        else
+            boot_audit="hinweis:${boot_findings# }"
+        fi
+    else
+        boot_audit="mount-fehler"
+    fi
+fi
+printf '%s\n' "$boot_audit" >/run/factory-reset.boot_audit
+stamp "Selbstpruefung bestanden: Partition 2 sauber (0 Reste), Startpartition-Pruefung=${boot_audit}"
+
+# 11. VDR-Neustart freigeben -> vdr-run startet VDR sofort in die Ersteinrichtung
+rm -f /run/vdr.resetting
+stamp "Werkseinstellungen aktiv – VDR startet in die Ersteinrichtung"
+exit 0

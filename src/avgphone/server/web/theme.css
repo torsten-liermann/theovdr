@@ -1,0 +1,46 @@
+/* Automatisch erzeugt aus design/signal.json – nicht manuell bearbeiten */
+@font-face {
+  font-family: 'Lato';
+  src: url('/fonts/Lato-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Lato';
+  src: url('/fonts/Lato-Heavy.ttf') format('truetype');
+  font-weight: 700 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'DejaVu Sans Mono';
+  src: url('/fonts/DejaVuSansMono-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --font-sans: 'Lato', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'DejaVu Sans Mono', ui-monospace, monospace;
+  --bg: #0D1B26;
+  --surface: #182C3A;
+  --surface-alt: #26404F;
+  --highlight: #C0EE69;
+  --highlight-track: #8FB64A;
+  --text: #F3F8FC;
+  --text-active: #0C1820;
+  --text-active-soft: #2C3D1A;
+  --text-soft: #A9BCCB;
+  --text-muted: #D5E1EA;
+  --border: #33495B;
+  --red: #FF4D55;
+  --green: #35D06F;
+  --yellow: #FFD21F;
+  --blue: #3B8CFF;
+  --msg-status-bg: #1E3445;
+  --msg-err-bg: #5A1A22;
+  --msg-ok-bg: #163A2B;
+  --msg-warn-bg: #4D3B10;
+}

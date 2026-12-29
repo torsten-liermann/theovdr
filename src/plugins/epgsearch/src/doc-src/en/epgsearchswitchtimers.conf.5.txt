@@ -1,0 +1,125 @@
+=encoding utf8
+
+=for syntax specification:
+https://perldoc.perl.org/perlpod
+
+=head1 NAME
+
+F<epgsearchswitchtimer.conf> – switch timers
+
+=head1 DESCRIPTION
+
+Switch timers can be created in EPGSearch via the menu C<Schedules>
+or by means of search timers. They can switch the channel at the
+beginning of an event or just inform about an event's start by OSD.
+
+The switch timers are saved in this file.
+
+=head1 SYNTAX
+
+Every line represents a switch timer,
+comprising the following fields:
+
+=over 4
+
+=item B<1 – Channel identifier>
+
+String with the channel identifier in VDR notation (e.g., C<S19.2E-1-1019-10301>).
+
+=item B<2 – Event identifier>
+
+Integer with the VDR's unique event identifier.
+
+=item B<3 – Start time>
+
+The event's start date and time in I<Epoch> encoding
+(i.e., seconds since 1970-01-01 00:00 UTC).
+
+=item B<5 – Margin at start [minutes]>
+
+=for consideration:
+Should we limit the margins to some reasonable value, like 2 hours = 0..120?
+
+Integer with a positive value.
+
+=item B<5 – Action>
+
+Enumeration with the following values:
+
+=over 4
+
+=item 0 = switch only
+
+=item 1 = announce by OSD
+
+=item 2 = announce by OSD and switch
+
+=back
+
+Z<>
+
+=item B<6 – Unmute sound>
+
+Flag with values 0 = no, 1 = yes.
+
+=back
+
+The fields of a switch timer are separated by C<:> characters.
+
+=head1 EXAMPLE
+
+=over 4
+
+    S19.2E-1-1089-12060:52221:1153322700:1:2:1
+
+=back
+
+=head1 AUTHORS (man pages)
+
+Originally provided by Mike Constabel <epgsearch (at) constabel (dot) net>.
+
+Revised and adapted to recent plugin features by the current maintainers.
+
+=head1 PROJECT SITE
+
+The plugin is maintained as GitHub project:
+
+L<https://github.com/vdr-projects/vdr-plugin-epgsearch/>
+
+=head1 REPORTING BUGS
+
+Issues can be reported, and features be suggested, through the project's
+bug tracker:
+
+L<https://github.com/vdr-projects/vdr-plugin-epgsearch/issues/>
+
+=head1 COPYRIGHT and LICENSE
+
+Copyright (C) 2004-2010 Christian Wieninger
+
+Copyright © 2011-2025 TomJoad (VDR-Portal), et al.
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+Or, point your browser to L<https://www.gnu.org/licenses/old-licenses/gpl-2.0.html>
+
+The original author can be reached via L<cwieninger@gmx.de>.
+
+Current maintainers can be reached via the project's GitHub site (see above).
+
+The MD5 code has been derived from the MD5 Message-Digest Algorithm of RSA Data Security, Inc.
+
+=head1 SEE ALSO
+
+B<epgsearch>(1), B<epgsearch>(4)

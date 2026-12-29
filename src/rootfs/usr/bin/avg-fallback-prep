@@ -1,0 +1,163 @@
+#!/bin/sh
+# Rueckfall-Vorbereitung vor Totmann-Neustart (Review 5 Befund 6).
+#
+# Aufgerufen von avg-watchdog vor trigger_reboot():
+#   1. Sichert Protokolle auf Partition 2 (falls rw eingehaengt).
+#   2. Stoppt VDR (gibt BAR1-Sperre frei) und haengt /aufnahme sauber aus.
+#   3. Falls keine eHD-Hardware vorhanden (z. B. reines QEMU): exit 0 -> Warmstart.
+#   4. Falls eHD vorhanden: setzt die Karte in begrenzter Zeit mit ehd-ctl reset full
+#      zurueck und prueft hdc=1 hdp=1. Bei Erfolg: ehd-ctl stop, exit 0 -> Warmstart
+#      (damit 378 wieder ein Bild hat).
+#   5. Gelingt der Kartenreset nicht sicher: setzt AVR-Wecker auf 120 s (2 Minuten)
+#      mit Ruecklesepruefung (wakeup=ok verified=1) -> exit 42 (avg-watchdog schaltet
+#      dann hart aus statt Warmstart -> echter Kaltstart der HD-Karte in 2 Minuten).
+#      Ist auch kein Wecker setzbar, exit 1 -> Notfall-Warmstart (Box bleibt nie tot).
+set -u
+
+WHY=${1:-deadman}
+EHD_CTL_BIN=${EHD_CTL_BIN:-/usr/bin/ehd-ctl}
+AVGPANEL_BIN=${AVGPANEL_BIN:-/usr/bin/avgpanel}
+RUN_DIR=${AVGPANEL_RUN_DIR:-/run/avgpanel}
+ETHTOOL_BIN=${ETHTOOL_BIN:-/usr/sbin/ethtool}
+EHD_RESET_TIMEOUT=${AVG_FALLBACK_EHD_TIMEOUT:-30}
+WAKEUP_DELAY=120
+
+VM=0
+if [ -r /sys/class/dmi/id/sys_vendor ]; then
+    case "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)" in
+        QEMU|AVG2LAB) VM=1 ;;
+    esac
+fi
+
+log() {
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+    msg="[$up] avg-fallback-prep: $*"
+    printf '%s\n' "$msg" >/dev/console 2>/dev/null || :
+    if [ "$VM" = "1" ] && [ -c /dev/ttyS0 ]; then
+        printf '%s\r\n' "$msg" >/dev/ttyS0 2>/dev/null || :
+    fi
+    printf '%s\n' "$msg" >>/run/log/boot.log 2>/dev/null || :
+}
+
+if [ -r /run/mock_ehd.env ]; then
+    # shellcheck disable=SC1091
+    . /run/mock_ehd.env
+fi
+export HDSHM_LOCK_FILE="${HDSHM_LOCK_FILE:-/run/vdr/hdshm.lock}"
+
+log "gestartet (grund=$WHY)"
+
+# 1. Protokolle vor dem Rueckfall auf Partition 2 sichern (Befund 4)
+if [ -x /usr/bin/avg-boot-log-save ]; then
+    timeout 3 /usr/bin/avg-boot-log-save "fallback:$WHY" >/dev/null 2>&1 || :
+fi
+
+# 2. VDR und Web-App kurz beenden (BAR1-Sperre und /aufnahme freigeben)
+for pf in /run/vdr/vdr-run.pid /run/vdr/vdr.pid /run/avgphone-run.pid /run/avgphone.pid /run/avgphone-nas.pid; do
+    if [ -r "$pf" ]; then
+        p=$(cat "$pf" 2>/dev/null || :)
+        case "$p" in ''|*[!0-9]*) continue ;; esac
+        kill -TERM "$p" 2>/dev/null || :
+    fi
+done
+w=0
+while [ "$w" -lt 25 ]; do
+    vpid=$(cat /run/vdr/vdr.pid 2>/dev/null || :)
+    case "$vpid" in
+        ''|*[!0-9]*) break ;;
+        *) kill -0 "$vpid" 2>/dev/null || break ;;
+    esac
+    usleep 100000 2>/dev/null || sleep 1
+    w=$((w + 1))
+done
+if [ -r /run/vdr/vdr.pid ]; then
+    vpid=$(cat /run/vdr/vdr.pid 2>/dev/null || :)
+    case "$vpid" in ''|*[!0-9]*) ;; *) kill -KILL "$vpid" 2>/dev/null || : ;; esac
+fi
+
+# 3. Dateisysteme kurz und sauber aushaengen
+for m in /aufnahme/vdr-video/NAS /run/vdr/video/NAS /run/archiv-378-ro/plan /run/archiv-378-ro/video /aufnahme; do
+    if grep -q " $m " /proc/mounts 2>/dev/null; then
+        timeout 2 umount "$m" 2>/dev/null || timeout 1 mount -o remount,ro "$m" 2>/dev/null || :
+    fi
+done
+timeout 2 sync 2>/dev/null || :
+
+# 4. Pruefen ob reale eHD (PCI 1905:8100) oder Labor-Mock aktiv ist
+has_ehd=0
+if [ -n "${HDSHM_BAR1_FILE:-}" ]; then
+    has_ehd=1
+else
+    for d in /sys/bus/pci/devices/*; do
+        [ -r "$d/vendor" ] && [ -r "$d/device" ] || continue
+        if [ "$(cat "$d/vendor" 2>/dev/null)" = "0x1905" ] && [ "$(cat "$d/device" 2>/dev/null)" = "0x8100" ]; then
+            has_ehd=1
+            break
+        fi
+    done
+fi
+
+if [ "$has_ehd" = "0" ]; then
+    printf 'action=reboot\nreason=no-ehd\n' >/run/fallback.result 2>/dev/null || :
+    log "Keine eHD-Hardware vorhanden -> Warmstart"
+    exit 0
+fi
+
+# 5. eHD zeitbegrenzt zuruecksetzen, damit 378 nach Warmstart ein Bild hat
+ehd_ok=0
+if [ -x "$EHD_CTL_BIN" ]; then
+    fw="/fw/karte.bin"
+    [ -r "$fw" ] || fw=""
+    log "Versuche zeitbegrenzten eHD-Reset ($EHD_CTL_BIN reset full, max ${EHD_RESET_TIMEOUT}s) ..."
+    if timeout -k 3 "$EHD_RESET_TIMEOUT" "$EHD_CTL_BIN" reset full ${fw:+"$fw"} >/run/log/fallback-ehd.log 2>&1; then
+        st=$(timeout 3 "$EHD_CTL_BIN" status 2>/dev/null || :)
+        case "$st" in
+            *"hdc=1"*"hdp=1"*)
+                case "$st" in
+                    *"shutdown=1"*) ;;
+                    *) ehd_ok=1 ;;
+                esac
+                ;;
+        esac
+    fi
+fi
+
+if [ "$ehd_ok" = "1" ]; then
+    timeout 3 "$EHD_CTL_BIN" stop >/dev/null 2>&1 || :
+    printf 'action=reboot\nreason=ehd-reset-ok\n' >/run/fallback.result 2>/dev/null || :
+    log "eHD-Reset erfolgreich (ehd-reset-ok) -> Warmstart in 378"
+    exit 0
+fi
+
+log "WARNUNG: eHD-Reset nicht sicher gelungen -> versuche AVR-Wecker (+${WAKEUP_DELAY}s) fuer Kaltstart ueber Ausschalten"
+
+# 6. AVR-Wecker auf 2 Minuten (120 s) setzen und verifizieren
+wake_ok=0
+if [ -x "$AVGPANEL_BIN" ] && [ -S "$RUN_DIR/wecker" ]; then
+    for try in 1 2 3; do
+        wout=$(timeout 2 "$AVGPANEL_BIN" --ctl-sock "$RUN_DIR/wecker" --set-wakeup "$WAKEUP_DELAY" 2>&1 || :)
+        case "$wout" in
+            *wakeup=ok*verified=1*)
+                wake_ok=1
+                break
+                ;;
+        esac
+        usleep 200000 2>/dev/null || sleep 1
+    done
+fi
+
+if [ "$wake_ok" = "1" ]; then
+    if [ -x "$ETHTOOL_BIN" ] && [ -r /run/net.lan ]; then
+        lan_nic=$(cat /run/net.lan 2>/dev/null || :)
+        [ -n "$lan_nic" ] && timeout 1 "$ETHTOOL_BIN" -s "$lan_nic" wol g >/dev/null 2>&1 || :
+    fi
+    : >"$RUN_DIR/panel.done" 2>/dev/null || :
+    usleep 300000 2>/dev/null || sleep 1
+    printf 'action=poweroff\nreason=ehd-reset-failed\nwakeup=%d\n' "$WAKEUP_DELAY" >/run/fallback.result 2>/dev/null || :
+    log "AVR-Wecker bestaetigt (wakeup=${WAKEUP_DELAY}) -> Ausschalten statt Warmstart (rc=42)"
+    exit 42
+fi
+
+printf 'action=reboot\nreason=ehd-reset-failed-no-wakeup\n' >/run/fallback.result 2>/dev/null || :
+log "WARNUNG: AVR-Wecker (+${WAKEUP_DELAY}s) nicht setzbar -> Notfall-Warmstart (Box darf nicht dauerhaft aus bleiben)"
+exit 1

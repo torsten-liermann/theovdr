@@ -1,0 +1,1020 @@
+#!/bin/sh
+# Kontinuierlicher, beweisbasierter Netzwerkdienst für ReelBox AVG II.
+#
+# Regeln:
+#   - Kein Raten nach Kartenreihenfolge oder MAC-Adresse.
+#   - NetCeiver-Rolle (/run/net.nc) nur bei echtem NetCeiver-TCA-Paket
+#     über `preflight --watch` (läuft ohne Zeitlimit im Hintergrund).
+#   - Heimnetz-Rolle (/run/net.lan) nur nach Beweis:
+#       * DHCP-Antwort auf einem Anschluss, der nicht NetCeiver ist
+#         (udhcpc läuft auf allen Nicht-NetCeiver-Anschlüssen), oder
+#       * bei fester IPv4 (/run/ipv4.profile) per ARP-Antwort des Gateways.
+#   - Selbstheilung des Heimnetzes (ohne den arbeitenden NetCeiver anzufassen
+#     und ohne Neustart der Box; Fernsehen und Aufnahmen laufen weiter):
+#       Bleibt ein Nicht-NetCeiver-Anschluss (mit gestecktem Kabel oder ohne
+#       Trägersignal) 45 s ohne Heimnetz-Antwort, wird er stufenweise
+#       wiederbelebt:
+#         1. Aushandlung neu (ethtool -r)
+#         2. Schnittstelle ab und an (ip link down/up)
+#         3. Treiber nur für genau dieses PCI-Gerät neu binden (unbind/bind)
+#         4. PCI-Reset nur dieses Geräts (unbind -> pci reset -> bind)
+#       Danach Wiederholung in wachsenden Abständen (120s, 240s, 480s, ..., max 1800s).
+#       Je Fall Sicherung von Kernelprotokoll, ethtool-Werten, Treiberregistern
+#       und PCI-Konfig (im Plattenbetrieb unter /aufnahme/vdr/protokoll/netz,
+#       sonst /run/net/protokoll; höchstens 5 Fälle). Hinweis am Fernseher erst
+#       nach 3 Minuten (180 s) ohne Heimnetz.
+#   - SSH-Rettungsweg über /usr/bin/sshd-sync auf IPv6-Link-Local jedes
+#     Anschlusses, der nicht NetCeiver ist (unabhängig von DHCP).
+#   - Umstecken und spätes Einstecken im Betrieb werden erkannt; VDRs
+#     mcli-Plugin wird über SVDRP `PLUG mcli REINIT <dev|none>` nachgeführt.
+set -u
+
+stamp() {
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+    msg="[$up] net-manager: $*"
+    printf '%s\n' "$msg"
+    printf '%s\n' "$msg" >>/run/log/boot.log 2>/dev/null || :
+    logger -t net-manager "$*" 2>/dev/null || :
+}
+
+mono_sec() {
+    IFS= read -r _up _ </proc/uptime 2>/dev/null || _up="0"
+    _ms=${_up%%.*}
+    case "$_ms" in ''|*[!0-9]*) _ms=0 ;; esac
+    printf '%s\n' "$_ms"
+}
+
+# Reinschale-Hilfsfunktionen ohne Prozess-Forks im Sekundentakt (Einkern-CPU)
+NOW_SEC=0
+update_mono_sec() {
+    IFS= read -r _up _ </proc/uptime 2>/dev/null || _up="0"
+    NOW_SEC=${_up%%.*}
+    case "$NOW_SEC" in ''|*[!0-9]*) NOW_SEC=0 ;; esac
+}
+
+RF_VAL=""
+read_first_line() {
+    RF_VAL=""
+    if [ -r "$1" ]; then
+        IFS= read -r RF_VAL <"$1" 2>/dev/null || RF_VAL=""
+    fi
+}
+
+mkdir -p /run/net /run/net/heal /run/log
+
+NC_LOSS_SEC=10
+NET_HEAL_WAIT_SEC=45
+NET_STAGE_WAIT_SEC=12
+NET_BACKOFF_INIT_SEC=120
+NET_BACKOFF_MAX_SEC=1800
+NET_OSD_HINT_SEC=180
+NET_MAX_CASES=5
+
+cmdline_raw=" $(cat /proc/cmdline 2>/dev/null || :) "
+case "$cmdline_raw" in
+    *' avg.nc_loss='*)
+        v=$(printf '%s' "$cmdline_raw" | sed -n 's/.* avg\.nc_loss=\([0-9][0-9]*\).*/\1/p')
+        [ -n "$v" ] && [ "$v" -ge 3 ] && NC_LOSS_SEC="$v"
+        ;;
+esac
+case "$cmdline_raw" in
+    *' avg.net_heal_sec='*)
+        v=$(printf '%s' "$cmdline_raw" | sed -n 's/.* avg\.net_heal_sec=\([0-9][0-9]*\).*/\1/p')
+        [ -n "$v" ] && [ "$v" -ge 5 ] && NET_HEAL_WAIT_SEC="$v"
+        ;;
+esac
+case "$cmdline_raw" in
+    *' avg.net_stage_wait='*)
+        v=$(printf '%s' "$cmdline_raw" | sed -n 's/.* avg\.net_stage_wait=\([0-9][0-9]*\).*/\1/p')
+        [ -n "$v" ] && [ "$v" -ge 2 ] && NET_STAGE_WAIT_SEC="$v"
+        ;;
+esac
+case "$cmdline_raw" in
+    *' avg.net_backoff_sec='*)
+        v=$(printf '%s' "$cmdline_raw" | sed -n 's/.* avg\.net_backoff_sec=\([0-9][0-9]*\).*/\1/p')
+        [ -n "$v" ] && [ "$v" -ge 5 ] && NET_BACKOFF_INIT_SEC="$v"
+        ;;
+esac
+case "$cmdline_raw" in
+    *' avg.net_osd_sec='*)
+        v=$(printf '%s' "$cmdline_raw" | sed -n 's/.* avg\.net_osd_sec=\([0-9][0-9]*\).*/\1/p')
+        [ -n "$v" ] && [ "$v" -ge 5 ] && NET_OSD_HINT_SEC="$v"
+        ;;
+esac
+case "$cmdline_raw" in
+    *' avg.net_max_cases='*)
+        v=$(printf '%s' "$cmdline_raw" | sed -n 's/.* avg\.net_max_cases=\([0-9][0-9]*\).*/\1/p')
+        [ -n "$v" ] && [ "$v" -ge 1 ] && NET_MAX_CASES="$v"
+        ;;
+esac
+
+NC_NIC=""
+NC_EVENTS=/run/net/nc.events
+NC_WATCH_PID=""
+NC_LINE=0
+MCLI_SYNCED_NIC="UNSET"
+MCLI_SYNCED_PID=""
+LAST_SSH_SIG=""
+LAST_SSH_IP6_TS=0
+LAST_SSH_BASE=""
+LAST_LAN_CHECK_TS=0
+LAST_LAN_CHECK_SIG=""
+LAST_HEAL_STATUS_SIG=""
+STATIC_ARP_FAILS=0
+OUTAGE_SINCE=0
+OSD_HINT_SENT=0
+TOTAL_HEAL_CYCLES=0
+TOTAL_HEAL_RECOVERIES=0
+LAST_CASE_DIR=""
+
+nic_pci_addr() {
+    dev="$1"
+    if [ -L "/sys/class/net/$dev/device" ]; then
+        p=$(readlink -f "/sys/class/net/$dev/device" 2>/dev/null || :)
+        case "$p" in
+            */[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F].[0-9a-fA-F])
+                printf '%s\n' "${p##*/}"
+                return 0
+                ;;
+        esac
+    fi
+    return 1
+}
+
+nic_driver_name() {
+    dev="$1"
+    if [ -L "/sys/class/net/$dev/device/driver" ]; then
+        p=$(readlink -f "/sys/class/net/$dev/device/driver" 2>/dev/null || :)
+        [ -n "$p" ] && printf '%s\n' "${p##*/}" && return 0
+    fi
+    return 1
+}
+
+nic_is_protected_nc() {
+    dev="$1"
+    pci="${2:-}"
+    [ -n "$NC_NIC" ] || return 1
+    [ "$dev" = "$NC_NIC" ] && return 0
+    if [ -n "$pci" ]; then
+        nc_pci=$(nic_pci_addr "$NC_NIC" 2>/dev/null || :)
+        [ -n "$nc_pci" ] && [ "$pci" = "$nc_pci" ] && return 0
+    fi
+    return 1
+}
+
+harden_nic_power() {
+    dev="$1"
+    # Runtime-PM auf Dauerbetrieb (verhindert PCI-Autosuspend bei r8169/Realtek)
+    [ -w "/sys/class/net/$dev/device/power/control" ] && echo on >"/sys/class/net/$dev/device/power/control" 2>/dev/null || :
+    # Energy-Efficient Ethernet (802.3az) abschalten, falls vom Treiber/PHY unterstuetzt
+    [ -x /usr/sbin/ethtool ] && /usr/sbin/ethtool --set-eee "$dev" eee off >/dev/null 2>&1 || :
+}
+
+init_nic() {
+    dev="$1"
+    [ -f "/run/net/init.$dev" ] && return 0
+    for k in accept_ra autoconf router_solicitations accept_redirects forwarding; do
+        [ -w "/proc/sys/net/ipv6/conf/$dev/$k" ] && echo 0 >"/proc/sys/net/ipv6/conf/$dev/$k" 2>/dev/null || :
+    done
+    [ -w "/proc/sys/net/ipv6/conf/$dev/force_mld_version" ] && echo 2 >"/proc/sys/net/ipv6/conf/$dev/force_mld_version" 2>/dev/null || :
+    [ -w "/proc/sys/net/ipv6/conf/$dev/mldv2_unsolicited_report_interval" ] && echo 180 >"/proc/sys/net/ipv6/conf/$dev/mldv2_unsolicited_report_interval" 2>/dev/null || :
+    [ -w "/sys/class/net/$dev/device/power/control" ] && echo on >"/sys/class/net/$dev/device/power/control" 2>/dev/null || :
+    ip link set "$dev" up 2>/dev/null || :
+    [ -x /usr/sbin/ethtool ] && /usr/sbin/ethtool --set-eee "$dev" eee off >/dev/null 2>&1 || :
+    : >"/run/net/init.$dev"
+}
+
+read_carrier() {
+    cat "/sys/class/net/$1/carrier" 2>/dev/null || echo 0
+}
+
+stop_dhcp_dev() {
+    dev="$1"
+    pf="/run/net/udhcpc.$dev.pid"
+    if [ -r "$pf" ]; then
+        pid=$(cat "$pf" 2>/dev/null || :)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            kill -TERM "$pid" 2>/dev/null || :
+            usleep 100000 2>/dev/null || sleep 0.1
+            kill -KILL "$pid" 2>/dev/null || :
+        fi
+        rm -f "$pf"
+    fi
+}
+
+ensure_dhcp_dev() {
+    dev="$1"
+    pf="/run/net/udhcpc.$dev.pid"
+    if [ -r "$pf" ]; then
+        read_first_line "$pf"
+        pid="$RF_VAL"
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            return 0
+        fi
+        rm -f "$pf"
+    fi
+    udhcpc -f -t 3 -T 2 -A 3 -i "$dev" -s /dhcp.sh >>"/run/log/dhcp.$dev.log" 2>&1 </dev/null &
+    echo $! >"$pf"
+    stamp "DHCP gestartet auf $dev (PID=$!)"
+}
+
+ensure_nc_watcher() {
+    if [ -n "$NC_WATCH_PID" ] && kill -0 "$NC_WATCH_PID" 2>/dev/null; then
+        return 0
+    fi
+    if [ -x /usr/bin/preflight ]; then
+        : >"$NC_EVENTS"
+        NC_LINE=0
+        /usr/bin/preflight --watch "$NC_LOSS_SEC" >>"$NC_EVENTS" 2>>/run/log/preflight.log </dev/null &
+        NC_WATCH_PID=$!
+        echo "$NC_WATCH_PID" >/run/net/preflight.pid
+        stamp "NetCeiver-Suche gestartet (preflight --watch $NC_LOSS_SEC, PID=$NC_WATCH_PID)"
+    fi
+}
+
+process_nc_events() {
+    [ -r "$NC_EVENTS" ] || return 0
+    total=0
+    while IFS= read -r _ev_ln; do
+        total=$((total + 1))
+    done <"$NC_EVENTS"
+    [ "$total" -gt "$NC_LINE" ] || return 0
+    new_lines=$(tail -n +"$((NC_LINE + 1))" "$NC_EVENTS" 2>/dev/null || :)
+    NC_LINE=$total
+
+    old_ifs=$IFS
+    IFS='
+'
+    for line in $new_lines; do
+        IFS=$old_ifs
+        set -- $line
+        ev=${1:-}
+        dev=${2:-}
+        case "$ev" in
+            NC_FOUND)
+                [ -n "$dev" ] || continue
+                if [ "$NC_NIC" != "$dev" ]; then
+                    NC_NIC="$dev"
+                    printf '%s\n' "$NC_NIC" >/run/net.nc.tmp && mv -f /run/net.nc.tmp /run/net.nc
+                    stamp "NetCeiver nachgewiesen auf $NC_NIC"
+                    stop_dhcp_dev "$NC_NIC"
+                    interface="$NC_NIC" /dhcp.sh deconfig >/dev/null 2>&1 || :
+                    # Eventuellen Heilungszustand dieses Ports sofort verwerfen
+                    nc_key=$(nic_pci_addr "$NC_NIC" 2>/dev/null || printf '%s' "$NC_NIC")
+                    rm -rf "/run/net/heal/$nc_key" "/run/net/heal/$NC_NIC" 2>/dev/null || :
+                    : # no-dev-ssh
+                fi
+                ;;
+            NC_LOST)
+                [ -n "$dev" ] || continue
+                if [ "$NC_NIC" = "$dev" ]; then
+                    stamp "NetCeiver nicht mehr auf $NC_NIC erreichbar"
+                    NC_NIC=""
+                    rm -f /run/net.nc
+                    : # no-dev-ssh
+                fi
+                ;;
+        esac
+    done
+    IFS=$old_ifs
+}
+
+sync_mcli() {
+    read_first_line /run/vdr/vdr.pid
+    vdr_pid="$RF_VAL"
+    [ -n "$vdr_pid" ] || return 0
+    kill -0 "$vdr_pid" 2>/dev/null || return 0
+
+    want=${NC_NIC:-none}
+    if [ "$MCLI_SYNCED_NIC" = "$want" ] && [ "$MCLI_SYNCED_PID" = "$vdr_pid" ]; then
+        return 0
+    fi
+
+    # Prüfen ob VDR SVDRP bereits antwortet
+    cur_resp=$(printf 'PLUG mcli IFACE\r\nQUIT\r\n' | timeout 3 nc -w 2 127.0.0.1 26419 2>/dev/null | tr -d '\r' || :)
+    case "$cur_resp" in
+        *"iface=${want} "*)
+            MCLI_SYNCED_NIC="$want"
+            MCLI_SYNCED_PID="$vdr_pid"
+            return 0
+            ;;
+        *"iface="*)
+            ;;
+        *)
+            return 0
+            ;;
+    esac
+
+    resp=$(printf 'PLUG mcli REINIT %s\r\nQUIT\r\n' "$want" | timeout 5 nc -w 3 127.0.0.1 26419 2>/dev/null | tr -d '\r' || :)
+    case "$resp" in
+        *"Mcli-plugin:"*)
+            MCLI_SYNCED_NIC="$want"
+            MCLI_SYNCED_PID="$vdr_pid"
+            stamp "VDR mcli aktualisiert auf iface=$want (VDR PID=$vdr_pid)"
+            ;;
+    esac
+}
+
+manage_static_ipv4() {
+    read -r fixed bits gate resolver </run/ipv4.profile 2>/dev/null || return 0
+    [ -n "${fixed:-}" ] && [ -n "${bits:-}" ] || return 0
+
+    cur_lan=$(cat /run/net.lan 2>/dev/null || :)
+    if [ -n "$cur_lan" ]; then
+        # Prüfen ob aktiver statischer Anschluss noch Träger hat und nicht NetCeiver wurde
+        if [ "$cur_lan" = "$NC_NIC" ] || [ ! -d "/sys/class/net/$cur_lan" ] || [ "$(read_carrier "$cur_lan")" != "1" ]; then
+            stamp "Statisches Heimnetz auf $cur_lan verloren (NC=$NC_NIC)"
+            interface="$cur_lan" /dhcp.sh deconfig >/dev/null 2>&1 || :
+            STATIC_ARP_FAILS=0
+            cur_lan=""
+        elif [ -n "${gate:-}" ] && [ "$gate" != "-" ]; then
+            if arping -f -q -I "$cur_lan" -c 1 -w 1 "$gate" >/dev/null 2>&1; then
+                STATIC_ARP_FAILS=0
+            else
+                STATIC_ARP_FAILS=$((STATIC_ARP_FAILS + 1))
+                if [ "$STATIC_ARP_FAILS" -ge 3 ]; then
+                    stamp "Gateway $gate auf $cur_lan per ARP nicht mehr erreichbar, suche neu"
+                    interface="$cur_lan" /dhcp.sh deconfig >/dev/null 2>&1 || :
+                    STATIC_ARP_FAILS=0
+                    cur_lan=""
+                fi
+            fi
+        fi
+    fi
+
+    [ -z "$cur_lan" ] || return 0
+
+    # Alle Nicht-NetCeiver-Anschlüsse mit Träger per ARP auf Gateway prüfen
+    for p in /sys/class/net/eth* /sys/class/net/en*; do
+        [ -d "$p" ] || continue
+        dev=${p##*/}
+        [ -n "$NC_NIC" ] && [ "$dev" = "$NC_NIC" ] && continue
+        [ "$(read_carrier "$dev")" = "1" ] || continue
+
+        if [ -n "${gate:-}" ] && [ "$gate" != "-" ]; then
+            ip -4 addr replace "$fixed/$bits" dev "$dev" 2>/dev/null || continue
+            if arping -f -q -I "$dev" -c 2 -w 2 "$gate" >/dev/null 2>&1; then
+                interface="$dev" ip="$fixed" mask="$bits" router="$gate" dns="${resolver:--}" /dhcp.sh bound >/dev/null 2>&1 || :
+                STATIC_ARP_FAILS=0
+                stamp "Statisches Heimnetz per ARP-Beweis ($gate) auf $dev aktiviert: $fixed/$bits"
+                return 0
+            else
+                ip -4 addr del "$fixed/$bits" dev "$dev" 2>/dev/null || :
+            fi
+        fi
+    done
+}
+
+manage_dhcp_all() {
+    read_first_line /run/net.lan
+    active_lan="$RF_VAL"
+    if [ -n "$active_lan" ]; then
+        read_first_line "/sys/class/net/$active_lan/carrier"
+        act_car="${RF_VAL:-0}"
+        if [ "$active_lan" = "$NC_NIC" ] || [ ! -d "/sys/class/net/$active_lan" ] || [ "$act_car" != "1" ]; then
+            stop_dhcp_dev "$active_lan"
+            interface="$active_lan" /dhcp.sh deconfig >/dev/null 2>&1 || :
+            active_lan=""
+        fi
+    fi
+
+    for p in /sys/class/net/eth* /sys/class/net/en*; do
+        [ -d "$p" ] || continue
+        dev=${p##*/}
+        if [ -n "$NC_NIC" ] && [ "$dev" = "$NC_NIC" ]; then
+            stop_dhcp_dev "$dev"
+            continue
+        fi
+        read_first_line "/sys/class/net/$dev/carrier"
+        car="${RF_VAL:-0}"
+        read_first_line "/run/net/carrier.$dev"
+        prev_car="${RF_VAL:-init}"
+        if [ "$car" != "$prev_car" ]; then
+            printf '%s\n' "$car" >"/run/net/carrier.$dev"
+        fi
+
+        if [ "$car" = "0" ]; then
+            if [ "$prev_car" = "1" ] || [ "$active_lan" = "$dev" ]; then
+                stop_dhcp_dev "$dev"
+                interface="$dev" /dhcp.sh deconfig >/dev/null 2>&1 || :
+                stamp "Traeger auf $dev verloren, DHCP angehalten"
+            fi
+            continue
+        fi
+
+        # Sobald ein gesunder Heimnetz-Anschluss nachgewiesen ist, andere Karten pausieren
+        # (verhindert Hin- und Herspringen bei zwei DHCP-Netzen; bei Ausfall/Umstecken sofort wieder aktiv)
+        if [ -n "$active_lan" ] && [ "$dev" != "$active_lan" ]; then
+            stop_dhcp_dev "$dev"
+            continue
+        fi
+
+        # Bei neuem Träger (0 -> 1) udhcpc frisch anstoßen, damit sofort DISCOVER gesendet wird;
+        # falls der Anschluss in einer langen Backoff-Pause war, Wartezeit auf 45s verkuerzen.
+        if [ "$prev_car" = "0" ]; then
+            stop_dhcp_dev "$dev"
+            ckey=$(nic_pci_addr "$dev" 2>/dev/null || printf '%s' "$dev")
+            if [ -d "/run/net/heal/$ckey" ]; then
+                cur_st=$(cat "/run/net/heal/$ckey/stage" 2>/dev/null || echo 0)
+                cur_nt=$(cat "/run/net/heal/$ckey/next_ts" 2>/dev/null || echo 0)
+                cap_ts=$(( $(mono_sec) + NET_HEAL_WAIT_SEC ))
+                if [ "$cur_st" = "0" ] && [ "$cur_nt" -gt "$cap_ts" ]; then
+                    printf '%s\n' "$cap_ts" >"/run/net/heal/$ckey/next_ts"
+                fi
+            fi
+        fi
+        ensure_dhcp_dev "$dev"
+    done
+}
+
+# =====================================================================
+# Selbstheilung des Heimnetzes & Diagnosesicherung (Aufgabe 1b & 1c)
+# =====================================================================
+
+check_lan_healthy() {
+    read_first_line /run/net.lan
+    lan_dev="$RF_VAL"
+    read_first_line /run/avg.address
+    lan_cidr="$RF_VAL"
+    if [ -z "$lan_dev" ] || [ -z "$lan_cidr" ] || [ "$lan_dev" = "$NC_NIC" ] || [ ! -d "/sys/class/net/$lan_dev" ]; then
+        LAST_LAN_CHECK_SIG=""
+        return 1
+    fi
+    read_first_line "/sys/class/net/$lan_dev/carrier"
+    if [ "${RF_VAL:-0}" != "1" ]; then
+        LAST_LAN_CHECK_SIG=""
+        return 1
+    fi
+    cur_sig="${lan_dev}|${lan_cidr}|${NC_NIC}"
+    if [ "$cur_sig" = "$LAST_LAN_CHECK_SIG" ] && [ $((NOW_SEC - LAST_LAN_CHECK_TS)) -lt 5 ]; then
+        return 0
+    fi
+    if ip -4 addr show dev "$lan_dev" 2>/dev/null | awk -v a="$lan_cidr" '$1=="inet" && $2==a{f=1} END{exit !f}'; then
+        LAST_LAN_CHECK_SIG="$cur_sig"
+        LAST_LAN_CHECK_TS="$NOW_SEC"
+        return 0
+    fi
+    LAST_LAN_CHECK_SIG=""
+    return 1
+}
+
+select_proto_root() {
+    # Regel R1/R2: Nur im installierten Plattenbetrieb bei rw-ext4 auf Partition 2 schreiben
+    if [ "$(cat /run/storage.mode 2>/dev/null || echo ram)" = "hdd" ] && \
+       grep -q ' /aufnahme ext4 rw,' /proc/mounts 2>/dev/null && \
+       [ -d /aufnahme/vdr ] && [ ! -L /aufnahme/vdr ]; then
+        if mkdir -p /aufnahme/vdr/protokoll/netz 2>/dev/null && [ -d /aufnahme/vdr/protokoll/netz ] && [ ! -L /aufnahme/vdr/protokoll/netz ]; then
+            printf '%s\n' "/aufnahme/vdr/protokoll/netz"
+            return 0
+        fi
+    fi
+    mkdir -p /run/net/protokoll 2>/dev/null || :
+    printf '%s\n' "/run/net/protokoll"
+}
+
+prune_proto_cases() {
+    proot="$1"
+    keep_dir="$2"
+    [ -d "$proot" ] && [ ! -L "$proot" ] || return 0
+    list_dirs=$(ls -1d "$proot"/fall-[0-9][0-9][0-9][0-9][0-9][0-9]-* 2>/dev/null | sort || :)
+    total=$(printf '%s\n' "$list_dirs" | grep -c '^/' || echo 0)
+    if [ "$total" -gt "$NET_MAX_CASES" ]; then
+        drop=$((total - NET_MAX_CASES))
+        printf '%s\n' "$list_dirs" | head -n "$drop" | while IFS= read -r old_d; do
+            case "$old_d" in
+                "$proot"/fall-[0-9][0-9][0-9][0-9][0-9][0-9]-*)
+                    if [ -d "$old_d" ] && [ ! -L "$old_d" ] && [ "$old_d" != "$keep_dir" ]; then
+                        rm -rf "$old_d" 2>/dev/null || :
+                    fi
+                    ;;
+            esac
+        done
+    fi
+}
+
+append_case_line() {
+    cdir="$1"
+    shift
+    [ -n "$cdir" ] && [ -d "$cdir" ] && [ ! -L "$cdir" ] || return 0
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+    ts=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo "?")
+    f="$cdir/fall.txt"
+    tmp="${f}.tmp.$$"
+    {
+        [ -r "$f" ] && cat "$f" 2>/dev/null || :
+        printf '[%s up=%s] %s\n' "$ts" "$up" "$*"
+    } >"$tmp" 2>/dev/null && mv -f "$tmp" "$f" || rm -f "$tmp" 2>/dev/null || :
+    case "$cdir" in
+        /aufnahme/*) sync 2>/dev/null || : ;;
+    esac
+}
+
+capture_net_diagnostic() {
+    dev="$1"
+    pci="$2"
+    drv="$3"
+    car="$4"
+    cycle="$5"
+
+    proot=$(select_proto_root)
+    last_seq=0
+    for d in "$proot"/fall-[0-9][0-9][0-9][0-9][0-9][0-9]-*; do
+        [ -d "$d" ] && [ ! -L "$d" ] || continue
+        bn=${d##*/}
+        seq_str=$(printf '%s\n' "$bn" | awk -F- '{print $2}')
+        case "$seq_str" in
+            [0-9][0-9][0-9][0-9][0-9][0-9])
+                seq_num=$(awk -v s="$seq_str" 'BEGIN{print s + 0}')
+                [ "$seq_num" -gt "$last_seq" ] && last_seq=$seq_num
+                ;;
+        esac
+    done
+    next_seq=$((last_seq + 1))
+    ts=$(date -u '+%Y%m%dT%H%M%SZ' 2>/dev/null || echo "00000000T000000Z")
+    cdir=$(printf '%s/fall-%06d-%s' "$proot" "$next_seq" "$ts")
+    if ! mkdir -p "$cdir" 2>/dev/null; then
+        return 1
+    fi
+
+    reason="kein-traeger"
+    [ "$car" = "1" ] && reason="stumm-mit-traeger"
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+
+    # 1. Kernelprotokoll (auf 64 KiB begrenzt)
+    dmesg 2>&1 | tail -c 65536 >"$cdir/dmesg.txt.tmp.$$" 2>/dev/null && \
+        mv -f "$cdir/dmesg.txt.tmp.$$" "$cdir/dmesg.txt" || rm -f "$cdir/dmesg.txt.tmp.$$" 2>/dev/null || :
+
+    # 2. ethtool-Werte, Schnittstellenstatus & sysfs
+    {
+        printf '=== Schnittstelle %s (PCI=%s Treiber=%s Traeger=%s Grund=%s) ===\n' "$dev" "${pci:-none}" "${drv:-none}" "$car" "$reason"
+        if [ -x /usr/sbin/ethtool ]; then
+            printf '\n--- ethtool %s ---\n' "$dev"
+            timeout 3 /usr/sbin/ethtool "$dev" 2>&1 || :
+            printf '\n--- ethtool -i %s ---\n' "$dev"
+            timeout 3 /usr/sbin/ethtool -i "$dev" 2>&1 || :
+            printf '\n--- ethtool -S %s ---\n' "$dev"
+            timeout 3 /usr/sbin/ethtool -S "$dev" 2>&1 || :
+            printf '\n--- ethtool -k %s ---\n' "$dev"
+            timeout 3 /usr/sbin/ethtool -k "$dev" 2>&1 || :
+            printf '\n--- ethtool -a %s ---\n' "$dev"
+            timeout 3 /usr/sbin/ethtool -a "$dev" 2>&1 || :
+            printf '\n--- ethtool --show-eee %s ---\n' "$dev"
+            timeout 3 /usr/sbin/ethtool --show-eee "$dev" 2>&1 || :
+        else
+            printf 'ethtool nicht vorhanden\n'
+        fi
+        printf '\n--- ip link & addr ---\n'
+        ip -details -statistics link show dev "$dev" 2>&1 || :
+        ip addr show dev "$dev" 2>&1 || :
+        printf '\n--- sysfs ---\n'
+        for sf in carrier operstate speed duplex address mtu flags; do
+            val=$(cat "/sys/class/net/$dev/$sf" 2>/dev/null || echo "?")
+            printf '%s=%s\n' "$sf" "$val"
+        done
+        if [ -n "$pci" ] && [ -d "/sys/bus/pci/devices/$pci" ]; then
+            for pf in vendor device subsystem_vendor subsystem_device power/control power/runtime_status irq enable; do
+                val=$(cat "/sys/bus/pci/devices/$pci/$pf" 2>/dev/null || echo "?")
+                printf 'pci.%s=%s\n' "$pf" "$val"
+            done
+        fi
+    } >"$cdir/ethtool.txt.tmp.$$" 2>/dev/null && \
+        mv -f "$cdir/ethtool.txt.tmp.$$" "$cdir/ethtool.txt" || rm -f "$cdir/ethtool.txt.tmp.$$" 2>/dev/null || :
+
+    # 3. Treiberregister (ethtool -d)
+    {
+        if [ -x /usr/sbin/ethtool ]; then
+            reg_out=$(timeout 4 /usr/sbin/ethtool -d "$dev" 2>&1 || :)
+            if [ -n "$reg_out" ]; then
+                printf '%s\n' "$reg_out"
+            else
+                timeout 4 /usr/sbin/ethtool -d "$dev" raw on 2>/dev/null | hexdump -C 2>&1 || printf 'Registerabzug nicht unterstuetzt\n'
+            fi
+        else
+            printf 'ethtool nicht vorhanden\n'
+        fi
+    } >"$cdir/ethtool-regs.txt.tmp.$$" 2>/dev/null && \
+        mv -f "$cdir/ethtool-regs.txt.tmp.$$" "$cdir/ethtool-regs.txt" || rm -f "$cdir/ethtool-regs.txt.tmp.$$" 2>/dev/null || :
+
+    # 4. PCI-Konfigurationsraum (256/4096 B, z. B. Power-State D0/D3 & ASPM-Bits)
+    if [ -n "$pci" ] && [ -r "/sys/bus/pci/devices/$pci/config" ]; then
+        hexdump -C "/sys/bus/pci/devices/$pci/config" >"$cdir/pci-config.txt.tmp.$$" 2>/dev/null && \
+            mv -f "$cdir/pci-config.txt.tmp.$$" "$cdir/pci-config.txt" || rm -f "$cdir/pci-config.txt.tmp.$$" 2>/dev/null || :
+    fi
+
+    # 5. Fall-Metadaten & Verlauf
+    {
+        printf 'zeitpunkt=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo '?')"
+        printf 'uptime=%s\n' "$up"
+        printf 'geraet=%s\n' "$dev"
+        printf 'pci=%s\n' "${pci:-none}"
+        printf 'treiber=%s\n' "${drv:-none}"
+        printf 'traeger=%s\n' "$car"
+        printf 'grund=%s\n' "$reason"
+        printf 'netceiver=%s\n' "${NC_NIC:-none}"
+        printf 'zyklus=%s\n' "$cycle"
+        printf 'speicher=%s\n' "$proot"
+    } >"$cdir/fall.txt.tmp.$$" 2>/dev/null && \
+        mv -f "$cdir/fall.txt.tmp.$$" "$cdir/fall.txt" || rm -f "$cdir/fall.txt.tmp.$$" 2>/dev/null || :
+
+    prune_proto_cases "$proot" "$cdir"
+    case "$proot" in
+        /aufnahme/*) sync 2>/dev/null || : ;;
+    esac
+    LAST_CASE_DIR="$cdir"
+    printf '%s\n' "$cdir"
+    return 0
+}
+
+wait_pci_netdev() {
+    pci="$1"
+    i=0
+    while [ "$i" -lt 25 ]; do
+        for np in "/sys/bus/pci/devices/$pci/net"/*; do
+            if [ -d "$np" ]; then
+                printf '%s\n' "${np##*/}"
+                return 0
+            fi
+        done
+        usleep 200000 2>/dev/null || sleep 0.2
+        i=$((i + 1))
+    done
+    return 1
+}
+
+REBIND_NEW_DEV=""
+REBIND_RESET_INFO=""
+
+rebind_pci_device() {
+    dev="$1"
+    pci="$2"
+    drv="$3"
+    do_reset="$4"
+
+    REBIND_NEW_DEV=""
+    REBIND_RESET_INFO=""
+
+    process_nc_events
+    if nic_is_protected_nc "$dev" "$pci"; then
+        stamp "Schutzabbruch: $dev ($pci) ist NetCeiver-Anschluss"
+        return 2
+    fi
+    if [ -z "$pci" ] || [ -z "$drv" ]; then
+        return 3
+    fi
+    drv_dir="/sys/bus/pci/drivers/$drv"
+    if [ ! -w "$drv_dir/unbind" ] || [ ! -w "$drv_dir/bind" ]; then
+        return 3
+    fi
+
+    stop_dhcp_dev "$dev"
+    ip link set "$dev" down 2>/dev/null || :
+
+    if [ -e "$drv_dir/$pci" ]; then
+        printf '%s' "$pci" >"$drv_dir/unbind" 2>/dev/null || return 1
+    fi
+    sleep 1
+
+    REBIND_RESET_INFO="kein-reset"
+    if [ "$do_reset" = "1" ]; then
+        if [ -w "/sys/bus/pci/devices/$pci/reset" ]; then
+            if printf '1\n' >"/sys/bus/pci/devices/$pci/reset" 2>/dev/null; then
+                REBIND_RESET_INFO="pci-reset-ok"
+            else
+                REBIND_RESET_INFO="pci-reset-fehler"
+            fi
+            sleep 1
+        else
+            REBIND_RESET_INFO="pci-reset-nicht-unterstuetzt"
+        fi
+    fi
+
+    [ -w "/sys/bus/pci/devices/$pci/power/control" ] && echo on >"/sys/bus/pci/devices/$pci/power/control" 2>/dev/null || :
+
+    if ! printf '%s' "$pci" >"$drv_dir/bind" 2>/dev/null; then
+        sleep 1
+        printf '%s' "$pci" >"$drv_dir/bind" 2>/dev/null || return 1
+    fi
+
+    new_dev=$(wait_pci_netdev "$pci" 2>/dev/null || :)
+    if [ -n "$new_dev" ]; then
+        rm -f "/run/net/init.$new_dev" "/run/net/carrier.$new_dev"
+        init_nic "$new_dev"
+        REBIND_NEW_DEV="$new_dev"
+        return 0
+    fi
+    return 1
+}
+
+write_heal_status() {
+    lan_ok="$1"
+    now_s="$2"
+    out_dur=0
+    [ "$OUTAGE_SINCE" -gt 0 ] && out_dur=$((now_s - OUTAGE_SINCE))
+    read_first_line /run/net.lan
+    lan_nic_now="${RF_VAL:-none}"
+    if [ "$lan_ok" = "1" ] && [ "$out_dur" = "0" ]; then
+        hsig="1|${NC_NIC:-none}|${lan_nic_now}|${OSD_HINT_SENT}|${TOTAL_HEAL_CYCLES}|${TOTAL_HEAL_RECOVERIES}|${LAST_CASE_DIR:-none}"
+        if [ "$hsig" = "$LAST_HEAL_STATUS_SIG" ] && [ -f /run/net/heal.status ]; then
+            return 0
+        fi
+        LAST_HEAL_STATUS_SIG="$hsig"
+    else
+        LAST_HEAL_STATUS_SIG=""
+    fi
+    {
+        printf 'lan_ok=%d\n' "$lan_ok"
+        printf 'nc_nic=%s\n' "${NC_NIC:-none}"
+        printf 'lan_nic=%s\n' "$lan_nic_now"
+        printf 'outage_sec=%d\n' "$out_dur"
+        printf 'osd_hint_sent=%d\n' "$OSD_HINT_SENT"
+        printf 'cycles=%d\n' "$TOTAL_HEAL_CYCLES"
+        printf 'recoveries=%d\n' "$TOTAL_HEAL_RECOVERIES"
+        printf 'last_case=%s\n' "${LAST_CASE_DIR:-none}"
+        for d in /run/net/heal/*; do
+            [ -d "$d" ] || continue
+            k=${d##*/}
+            read_first_line "$d/stage"; st="${RF_VAL:-0}"
+            read_first_line "$d/backoff"; bo="${RF_VAL:-$NET_BACKOFF_INIT_SEC}"
+            read_first_line "$d/next_ts"; nt="${RF_VAL:-0}"
+            read_first_line "$d/dev"; dv="${RF_VAL:-?}"
+            read_first_line "$d/cycles"; cy="${RF_VAL:-0}"
+            printf 'dev.%s=name:%s,stage:%s,cycles:%s,backoff:%s,next_ts:%s\n' "$k" "$dv" "$st" "$cy" "$bo" "$nt"
+        done
+    } >/run/net/heal.status.tmp && mv -f /run/net/heal.status.tmp /run/net/heal.status 2>/dev/null || :
+}
+
+maybe_send_osd_hint() {
+    now_s="$1"
+    [ "$OSD_HINT_SENT" = "0" ] || return 0
+    [ "$OUTAGE_SINCE" -gt 0 ] || return 0
+    elapsed=$((now_s - OUTAGE_SINCE))
+    [ "$elapsed" -ge "$NET_OSD_HINT_SEC" ] || return 0
+
+    msg="Kein Heimnetz - Fernsehen und Aufnahmen laufen weiter"
+    resp=$(printf 'MESG %s\r\nQUIT\r\n' "$msg" | timeout 3 nc -w 2 127.0.0.1 26419 2>/dev/null | tr -d '\r' || :)
+    case "$resp" in
+        *250*)
+            OSD_HINT_SENT=1
+            printf '%s %s\n' "$now_s" "$msg" >/run/net/osd_hint.sent.tmp && mv -f /run/net/osd_hint.sent.tmp /run/net/osd_hint.sent 2>/dev/null || :
+            stamp "OSD-Hinweis nach ${elapsed}s ohne Heimnetz gesendet: $msg"
+            ;;
+    esac
+}
+
+heal_heimnetz() {
+    now_s="$NOW_SEC"
+
+    if check_lan_healthy; then
+        # Falls zuvor eine Selbstheilung lief, Heilung protokollieren & Zustand sauber zurücksetzen
+        had_active=0
+        for d in /run/net/heal/*; do
+            [ -d "$d" ] || continue
+            cdir=$(cat "$d/case_dir" 2>/dev/null || :)
+            st=$(cat "$d/stage" 2>/dev/null || echo 0)
+            cy=$(cat "$d/cycles" 2>/dev/null || echo 0)
+            if [ -n "$cdir" ] && { [ "$st" -gt 0 ] || [ "$cy" -gt 0 ]; }; then
+                append_case_line "$cdir" "ergebnis=geheilt lan=$(cat /run/net.lan 2>/dev/null || echo ?) ip=$(cat /run/avg.address 2>/dev/null || echo ?) nach_stufe=$st"
+                had_active=1
+            fi
+            rm -rf "$d" 2>/dev/null || :
+        done
+        if [ "$had_active" = "1" ]; then
+            TOTAL_HEAL_RECOVERIES=$((TOTAL_HEAL_RECOVERIES + 1))
+            stamp "Heimnetz wiederhergestellt auf $(cat /run/net.lan 2>/dev/null || echo ?) ($(cat /run/avg.address 2>/dev/null || echo ?))"
+        fi
+        OUTAGE_SINCE=0
+        OSD_HINT_SENT=0
+        write_heal_status 1 "$now_s"
+        return 0
+    fi
+
+    # Prüfen, ob überhaupt ein Nicht-NetCeiver-Anschluss vorhanden ist
+    cand_count=0
+    for p in /sys/class/net/eth* /sys/class/net/en*; do
+        [ -d "$p" ] || continue
+        dev=${p##*/}
+        pci=$(nic_pci_addr "$dev" 2>/dev/null || :)
+        nic_is_protected_nc "$dev" "$pci" && continue
+        cand_count=$((cand_count + 1))
+    done
+
+    if [ "$cand_count" -eq 0 ]; then
+        OUTAGE_SINCE=0
+        write_heal_status 0 "$now_s"
+        return 0
+    fi
+
+    if [ "$OUTAGE_SINCE" -eq 0 ]; then
+        OUTAGE_SINCE="$now_s"
+    fi
+
+    # Hinweis am Fernseher erst nach mindestens 3 Minuten (NET_OSD_HINT_SEC=180)
+    maybe_send_osd_hint "$now_s"
+
+    # Jeden Nicht-NetCeiver-Anschluss unabhängig durch die Stufen führen
+    for p in /sys/class/net/eth* /sys/class/net/en*; do
+        [ -d "$p" ] || continue
+        dev=${p##*/}
+        pci=$(nic_pci_addr "$dev" 2>/dev/null || :)
+        drv=$(nic_driver_name "$dev" 2>/dev/null || :)
+        nic_is_protected_nc "$dev" "$pci" && continue
+
+        key=${pci:-$dev}
+        sdir="/run/net/heal/$key"
+        if [ ! -d "$sdir" ]; then
+            mkdir -p "$sdir"
+            printf '0\n' >"$sdir/stage"
+            printf '0\n' >"$sdir/cycles"
+            printf '%s\n' "$NET_BACKOFF_INIT_SEC" >"$sdir/backoff"
+            printf '%s\n' "$((now_s + NET_HEAL_WAIT_SEC))" >"$sdir/next_ts"
+            printf '%s\n' "$dev" >"$sdir/dev"
+            : >"$sdir/case_dir"
+            continue
+        fi
+        printf '%s\n' "$dev" >"$sdir/dev"
+
+        stage=$(cat "$sdir/stage" 2>/dev/null || echo 0)
+        next_ts=$(cat "$sdir/next_ts" 2>/dev/null || echo 0)
+        backoff=$(cat "$sdir/backoff" 2>/dev/null || echo "$NET_BACKOFF_INIT_SEC")
+        cycles=$(cat "$sdir/cycles" 2>/dev/null || echo 0)
+        cdir=$(cat "$sdir/case_dir" 2>/dev/null || :)
+
+        [ "$now_s" -ge "$next_ts" ] || continue
+
+        # Vor jeder Stufe nochmals NetCeiver-Ereignisse auswerten (Schutzregel!)
+        process_nc_events
+        if nic_is_protected_nc "$dev" "$pci"; then
+            rm -rf "$sdir" 2>/dev/null || :
+            continue
+        fi
+
+        car=$(read_carrier "$dev")
+
+        case "$stage" in
+            0)
+                # Eintritt in neuen Heilungszyklus: ZUERST Diagnosezustand sichern, dann Stufe 1
+                cycles=$((cycles + 1))
+                TOTAL_HEAL_CYCLES=$((TOTAL_HEAL_CYCLES + 1))
+                printf '%s\n' "$cycles" >"$sdir/cycles"
+                cdir=$(capture_net_diagnostic "$dev" "$pci" "$drv" "$car" "$cycles" || :)
+                [ -n "$cdir" ] && LAST_CASE_DIR="$cdir"
+                printf '%s\n' "$cdir" >"$sdir/case_dir"
+                stamp "Heimnetz auf $dev (PCI=${pci:-none}, Traeger=$car) seit >=${NET_HEAL_WAIT_SEC}s ohne Antwort -> Zyklus #$cycles, Diagnose=${cdir:-keine}"
+
+                # Stufe 1: Aushandlung neu
+                harden_nic_power "$dev"
+                an_res="kein-ethtool"
+                if [ -x /usr/sbin/ethtool ]; then
+                    if timeout 4 /usr/sbin/ethtool -r "$dev" >/dev/null 2>&1; then
+                        an_res="ok"
+                    else
+                        an_res="rc-ungleich-0"
+                    fi
+                fi
+                if [ ! -s /run/ipv4.profile ] && [ "$(read_carrier "$dev")" = "1" ]; then
+                    stop_dhcp_dev "$dev"
+                    ensure_dhcp_dev "$dev"
+                fi
+                stamp "Selbstheilung $dev Stufe 1/4 (Aushandlung neu): $an_res"
+                append_case_line "$cdir" "stufe=1 aktion=aushandlung-neu dev=$dev ergebnis=$an_res"
+                printf '1\n' >"$sdir/stage"
+                printf '%s\n' "$(( $(mono_sec) + NET_STAGE_WAIT_SEC ))" >"$sdir/next_ts"
+                ;;
+            1)
+                # Stufe 2: Schnittstelle ab und an
+                stop_dhcp_dev "$dev"
+                ip link set "$dev" down 2>/dev/null || :
+                sleep 1
+                [ -w "/sys/class/net/$dev/device/power/control" ] && echo on >"/sys/class/net/$dev/device/power/control" 2>/dev/null || :
+                up_res="ok"
+                ip link set "$dev" up 2>/dev/null || up_res="fehler"
+                harden_nic_power "$dev"
+                if [ ! -s /run/ipv4.profile ] && [ "$(read_carrier "$dev")" = "1" ]; then
+                    ensure_dhcp_dev "$dev"
+                fi
+                stamp "Selbstheilung $dev Stufe 2/4 (Schnittstelle ab/an): $up_res"
+                append_case_line "$cdir" "stufe=2 aktion=schnittstelle-ab-an dev=$dev ergebnis=$up_res"
+                printf '2\n' >"$sdir/stage"
+                printf '%s\n' "$(( $(mono_sec) + NET_STAGE_WAIT_SEC ))" >"$sdir/next_ts"
+                ;;
+            2)
+                # Stufe 3: Treiber nur fuer genau dieses PCI-Geraet neu binden
+                rebind_pci_device "$dev" "$pci" "$drv" 0
+                rb_rc=$?
+                if [ "$rb_rc" -eq 2 ]; then
+                    rm -rf "$sdir" 2>/dev/null || :
+                    continue
+                elif [ "$rb_rc" -eq 0 ]; then
+                    printf '%s\n' "$REBIND_NEW_DEV" >"$sdir/dev"
+                    rb_res="ok:$REBIND_NEW_DEV"
+                elif [ "$rb_rc" -eq 3 ]; then
+                    rb_res="kein-pci-treiber"
+                else
+                    rb_res="fehler"
+                fi
+                stamp "Selbstheilung $dev Stufe 3/4 (Treiber neu binden, PCI=${pci:-none}, Treiber=${drv:-none}): $rb_res"
+                append_case_line "$cdir" "stufe=3 aktion=treiber-neu-binden pci=${pci:-none} treiber=${drv:-none} ergebnis=$rb_res"
+                printf '3\n' >"$sdir/stage"
+                printf '%s\n' "$(( $(mono_sec) + NET_STAGE_WAIT_SEC ))" >"$sdir/next_ts"
+                ;;
+            3)
+                # Stufe 4: PCI-Reset nur dieses Geraets (unbind -> reset -> bind)
+                rebind_pci_device "$dev" "$pci" "$drv" 1
+                pr_rc=$?
+                if [ "$pr_rc" -eq 2 ]; then
+                    rm -rf "$sdir" 2>/dev/null || :
+                    continue
+                elif [ "$pr_rc" -eq 0 ]; then
+                    printf '%s\n' "$REBIND_NEW_DEV" >"$sdir/dev"
+                    pr_res="ok:$REBIND_NEW_DEV:$REBIND_RESET_INFO"
+                elif [ "$pr_rc" -eq 3 ]; then
+                    pr_res="kein-pci-geraet"
+                else
+                    pr_res="fehler"
+                fi
+                stamp "Selbstheilung $dev Stufe 4/4 (PCI-Reset, PCI=${pci:-none}): $pr_res"
+                append_case_line "$cdir" "stufe=4 aktion=pci-reset pci=${pci:-none} ergebnis=$pr_res"
+                printf '4\n' >"$sdir/stage"
+                printf '%s\n' "$(( $(mono_sec) + NET_STAGE_WAIT_SEC ))" >"$sdir/next_ts"
+                ;;
+            4)
+                # Zyklus nach allen 4 Stufen noch ohne Heimnetz -> wachsender Abstand bis zum naechsten Zyklus
+                stamp "Selbstheilung $dev Zyklus #$cycles ohne Antwort abgeschlossen; naechster Versuch in ${backoff}s (kein Box-Neustart)"
+                append_case_line "$cdir" "ergebnis=offen naechster_versuch_in=${backoff}s"
+                printf '0\n' >"$sdir/stage"
+                printf '%s\n' "$(( $(mono_sec) + backoff ))" >"$sdir/next_ts"
+                next_bo=$((backoff * 2))
+                [ "$next_bo" -gt "$NET_BACKOFF_MAX_SEC" ] && next_bo="$NET_BACKOFF_MAX_SEC"
+                printf '%s\n' "$next_bo" >"$sdir/backoff"
+                ;;
+        esac
+    done
+
+    write_heal_status 0 "$(mono_sec)"
+}
+
+sync_sshd_if_needed() {
+    [ -x /usr/sbin/sshd ] || return 0
+    read_first_line /run/net.lan; _lan="$RF_VAL"
+    read_first_line /run/avg.address; _ip="$RF_VAL"
+    sshd_up=0
+    if [ -s /run/sshd.pid ]; then
+        read_first_line /run/sshd.pid
+        [ -n "$RF_VAL" ] && kill -0 "$RF_VAL" 2>/dev/null && sshd_up=1
+    fi
+    base_sig="nc=${NC_NIC}|lan=${_lan}|ip=${_ip}"
+    if [ "$sshd_up" = "1" ] && [ "$base_sig" = "$LAST_SSH_BASE" ] && [ $((NOW_SEC - LAST_SSH_IP6_TS)) -lt 5 ]; then
+        return 0
+    fi
+    sig="$base_sig"
+    for p in /sys/class/net/eth* /sys/class/net/en*; do
+        [ -d "$p" ] || continue
+        dev=${p##*/}
+        [ -n "$NC_NIC" ] && [ "$dev" = "$NC_NIC" ] && continue
+        ll=$(ip -o -6 addr show dev "$dev" scope link 2>/dev/null | awk '!/tentative|dadfailed/ { sub(/\/.*/, "", $4); print $4; exit }' || :)
+        sig="${sig}|${dev}=${ll}"
+    done
+    LAST_SSH_IP6_TS="$NOW_SEC"
+    LAST_SSH_BASE="$base_sig"
+    if [ "$sig" != "$LAST_SSH_SIG" ] || [ "$sshd_up" != "1" ]; then
+        : # no-dev-ssh
+        LAST_SSH_SIG="$sig"
+    fi
+}
+
+cleanup() {
+    if [ -n "$NC_WATCH_PID" ]; then
+        kill -TERM "$NC_WATCH_PID" 2>/dev/null || :
+    fi
+    for pf in /run/net/udhcpc.*.pid; do
+        [ -r "$pf" ] || continue
+        pid=$(cat "$pf" 2>/dev/null || :)
+        [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || :
+    done
+    exit 0
+}
+trap cleanup TERM INT
+
+while :; do
+    update_mono_sec
+    # Neue oder noch nicht vorbereitete Ethernet-Anschlüsse einrichten
+    for p in /sys/class/net/eth* /sys/class/net/en*; do
+        [ -d "$p" ] || continue
+        init_nic "${p##*/}"
+    done
+
+    ensure_nc_watcher
+    process_nc_events
+
+    if [ -s /run/ipv4.profile ]; then
+        manage_static_ipv4
+    else
+        manage_dhcp_all
+    fi
+
+    heal_heimnetz
+    sync_sshd_if_needed
+    sync_mcli
+
+    sleep 1
+done

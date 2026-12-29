@@ -1,0 +1,100 @@
+--- a/device.c
++++ b/device.c
+@@ -128,6 +128,7 @@
+ 
+ void cMcliDevice::SetTenData (tra_t * ten)
+ {
++	cMutexLock lock(&m_ten_mutex);
+ 	if(!ten->lastseen) {
+ 		ten->lastseen=m_ten.lastseen;
+ 	}
+@@ -1122,14 +1123,67 @@
+ 
+ #endif
+ 
++#if VDRVERSNUM >= 20400
++bool cMcliDevice::SignalStats(int &Valid, double *Strength, double *Cnr, double *BerPre, double *BerPost, double *Per, int *Status) const
++{
++	(void)Strength;
++	(void)Cnr;
++	(void)BerPre;
++	Valid = DTV_STAT_VALID_NONE;
++	if (!m_enable) {
++		return false;
++	}
++	recv_festatus_t s;
++	{
++		cMutexLock lock(&m_ten_mutex);
++		s = m_ten.s;
++	}
++	if (Status) {
++		int st = DTV_STAT_HAS_NONE;
++		if (s.st & FE_HAS_SIGNAL)  st |= DTV_STAT_HAS_SIGNAL;
++		if (s.st & FE_HAS_CARRIER) st |= DTV_STAT_HAS_CARRIER;
++		if (s.st & FE_HAS_VITERBI) st |= DTV_STAT_HAS_VITERBI;
++		if (s.st & FE_HAS_SYNC)    st |= DTV_STAT_HAS_SYNC;
++		if (s.st & FE_HAS_LOCK)    st |= DTV_STAT_HAS_LOCK;
++		*Status = st;
++		Valid |= DTV_STAT_VALID_STATUS;
++	}
++	if (BerPost) {
++		*BerPost = double(s.ber);
++		Valid |= DTV_STAT_VALID_BERPOST;
++	}
++	if (Per) {
++		*Per = double(s.ucblocks);
++		Valid |= DTV_STAT_VALID_PER;
++	}
++	return Valid != DTV_STAT_VALID_NONE;
++}
++#endif
++
+ int cMcliDevice::SignalStrength(void) const 
+ {
+-       return int(m_ten.s.strength/65536.*100.);
++	if (!m_enable) {
++		return -1;
++	}
++	uint16_t strength;
++	{
++		cMutexLock lock(&m_ten_mutex);
++		strength = m_ten.s.strength;
++	}
++	return int(strength / 65535. * 100. + 0.5);
+ } 
+ 
+ int cMcliDevice::SignalQuality(void) const 
+ {
+-       return int(m_ten.s.snr/65536.*100.);
++	if (!m_enable) {
++		return -1;
++	}
++	uint16_t snr;
++	{
++		cMutexLock lock(&m_ten_mutex);
++		snr = m_ten.s.snr;
++	}
++	return int(snr / 65535. * 100. + 0.5);
+ }
+ 
+ #if VDRVERSNUM >= 10713
+--- a/device.h
++++ b/device.h
+@@ -31,6 +31,7 @@
+ 	struct dvb_frontend_parameters m_fep;
+ 	dvb_pid_t m_pids[RECV_MAX_PIDS];
+ 	tra_t m_ten;
++	mutable cMutex m_ten_mutex;
+ 	int m_fetype;
+ 	cChannel m_chan;
+ 	cMutex mutex;
+@@ -160,6 +161,9 @@
+ 		return true;
+ 	}
+ #endif
++#if VDRVERSNUM >= 20400
++       virtual bool SignalStats(int &Valid, double *Strength = NULL, double *Cnr = NULL, double *BerPre = NULL, double *BerPost = NULL, double *Per = NULL, int *Status = NULL) const;
++#endif
+        virtual int SignalStrength(void) const;
+        virtual int SignalQuality(void) const;
+ #if VDRVERSNUM >= 10713

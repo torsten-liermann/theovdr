@@ -1,0 +1,106 @@
+#!/bin/sh
+# Überwachter Starter für die ReelBox Web-App (avgphone) auf VDR 2.8.4.
+# Startet erst nach dem Fernsehstart (VDR main.beat + SVDRP), läuft mit
+# niedrigerer CPU-/IO-Priorität (nice 10, ionice idle) und begrenztem Go-Speicher.
+set -u
+
+export TZ="CET-1CEST,M3.5.0/2,M10.5.0/3"
+export LANG="de_DE.UTF-8"
+export LC_ALL="de_DE.UTF-8"
+export GOMEMLIMIT="${AVG_WEB_MEMLIMIT:-96MiB}"
+export GOGC="${AVG_WEB_GOGC:-50}"
+export GOMAXPROCS=1
+
+STOP=0
+APP_PID=""
+
+stamp() {
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+    msg="[$up] avgphone-run: $*"
+    printf '%s\n' "$msg"
+    printf '%s\n' "$msg" >>/run/log/boot.log 2>/dev/null || :
+    logger -t avgphone-run "$*" 2>/dev/null || :
+}
+
+on_stop() {
+    STOP=1
+    if [ -n "$APP_PID" ] && kill -0 "$APP_PID" 2>/dev/null; then
+        kill -TERM "$APP_PID" 2>/dev/null || :
+    fi
+}
+trap on_stop TERM INT
+
+mkdir -p /run/avgphone /run/log /tmp/avgphone-hls
+chmod 0750 /run/avgphone
+
+# Niedrigere Priorität für Web-App-Supervisor, avgphone und Kindprozesse (reel-media)
+renice 10 $$ >/dev/null 2>&1 || :
+ionice -c 3 -p $$ >/dev/null 2>&1 || :
+
+# Fernsehen hat Vorrang: warten, bis VDR-Hauptschleife & SVDRP laufen (max. 15 s)
+wait_vdr_first() {
+    waited=0
+    while [ "$STOP" = "0" ] && [ ! -f /run/vdr.shutdown ] && [ "$waited" -lt 60 ]; do
+        if [ -r /run/vdr/main.beat ] && printf 'QUIT\r\n' | timeout 1 nc -w 1 127.0.0.1 26419 >/dev/null 2>&1; then
+            grace=${AVG_WEB_START_DELAY:-2}
+            [ "$grace" -gt 0 ] 2>/dev/null && sleep "$grace"
+            return 0
+        fi
+        usleep 250000 2>/dev/null || sleep 1
+        waited=$((waited + 1))
+    done
+    return 0
+}
+
+wait_vdr_first
+
+restarts=0
+while [ "$STOP" = "0" ]; do
+    if [ -f /run/vdr.shutdown ]; then
+        stamp "Shutdown aktiv (/run/vdr.shutdown), kein weiterer Web-App-Start"
+        break
+    fi
+
+    if [ -f /run/log/avgphone.log ] && [ "$(stat -c %s /run/log/avgphone.log 2>/dev/null || echo 0)" -gt 65536 ]; then
+        tail -c 32768 /run/log/avgphone.log >/run/log/avgphone.log.tmp 2>/dev/null && mv -f /run/log/avgphone.log.tmp /run/log/avgphone.log || :
+    fi
+
+    VIDEO_DIR=$(cat /run/vdr.video_dir 2>/dev/null || echo "/run/vdr/video")
+    STORAGE_MODE=$(cat /run/storage.mode 2>/dev/null || echo "ram-fallback")
+    SESSIONS_DIR=""
+    if [ "$STORAGE_MODE" = "hdd" ] && [ -d /aufnahme/vdr ] && grep -q ' /aufnahme ext4 rw,' /proc/mounts 2>/dev/null; then
+        SESSIONS_DIR="/aufnahme/vdr/avgphone"
+    fi
+
+    restarts=$((restarts + 1))
+    stamp "Start #$restarts (Port 8089, nice=10, GOMEMLIMIT=$GOMEMLIMIT, sessions=${SESSIONS_DIR:-ram}, video=$VIDEO_DIR, SVDRP 127.0.0.1:26419)"
+
+    /usr/bin/avgphone \
+        --follow-lan \
+        --addr-file /run/avg.address \
+        --port 8089 \
+        --svdrp 127.0.0.1:26419 \
+        --streamdev 127.0.0.1:3000 \
+        --state-dir /run/avgphone \
+        --sessions-dir "$SESSIONS_DIR" \
+        --work-dir /tmp/avgphone-hls \
+        --video-dir "$VIDEO_DIR" \
+        --font-dir /usr/share/fonts \
+        --nas-socket /run/avg-nas.sock \
+        >>/run/log/avgphone.log 2>&1 &
+    APP_PID=$!
+    printf '%s\n' "$APP_PID" >/run/avgphone.pid
+
+    rc=0
+    wait "$APP_PID" || rc=$?
+    APP_PID=""
+    rm -f /run/avgphone.pid
+
+    if [ "$STOP" = "1" ] || [ -f /run/vdr.shutdown ]; then
+        stamp "Beendet auf Anforderung (rc=$rc)"
+        break
+    fi
+
+    stamp "avgphone beendet (rc=$rc), Neustart in 2 s"
+    sleep 2
+done

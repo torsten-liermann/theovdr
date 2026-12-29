@@ -1,0 +1,63 @@
+{
+  "name": "Signal",
+  "skin": "avg",
+  "theme": "reelbox",
+  "fonts": {
+    "sans": {
+      "family": "Lato",
+      "regular_file": "Lato-Regular.ttf",
+      "heavy_file": "Lato-Heavy.ttf",
+      "vdr_osd": "Lato:Regular",
+      "vdr_osd_size": 20,
+      "vdr_sml": "Lato:Regular",
+      "vdr_sml_size": 16,
+      "css_stack": "'Lato', system-ui, -apple-system, 'Segoe UI', sans-serif"
+    },
+    "mono": {
+      "family": "DejaVu Sans Mono",
+      "bold_file": "DejaVuSansMono-Bold.ttf",
+      "vdr_fix": "DejaVu Sans Mono:Bold",
+      "vdr_fix_size": 16,
+      "css_stack": "'DejaVu Sans Mono', ui-monospace, monospace"
+    }
+  },
+  "colors": {
+    "bg": "#0D1B26",
+    "bg_osd_alpha": "F5",
+    "panel_card_alpha": "EB",
+    "surface": "#182C3A",
+    "surface_alt": "#26404F",
+    "highlight": "#C0EE69",
+    "highlight_track": "#8FB64A",
+    "text": "#F3F8FC",
+    "text_active": "#0C1820",
+    "text_active_soft": "#2C3D1A",
+    "text_soft": "#A9BCCB",
+    "text_muted": "#D5E1EA",
+    "border": "#33495B",
+    "red": "#FF4D55",
+    "green": "#35D06F",
+    "yellow": "#FFD21F",
+    "blue": "#3B8CFF",
+    "rec_active": "#FF4D55",
+    "rec_text": "#FFB3B6",
+    "msg_status_fg": "#F3F8FC",
+    "msg_status_bg": "#1E3445",
+    "msg_status_accent": "#3B8CFF",
+    "msg_info_fg": "#F3F8FC",
+    "msg_info_bg": "#163A2B",
+    "msg_info_accent": "#35D06F",
+    "msg_warn_fg": "#FFF8E1",
+    "msg_warn_bg": "#4D3B10",
+    "msg_warn_accent": "#FFD21F",
+    "msg_err_fg": "#F3F8FC",
+    "msg_err_bg": "#5A1A22",
+    "msg_err_accent": "#FF4D55",
+    "progress_seen": "#C0EE69",
+    "progress_rest": "#33495B",
+    "progress_cut": "#3B8CFF",
+    "progress_mark": "#F3F8FC",
+    "progress_mark_current": "#FFD21F",
+    "progress_error": "#FF4D55"
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "stand": "2026-12-28",
+  "kanal": "stabil",
+  "hinweis": "Oeffentliche Software-Releases enthalten niemals die proprietaere HD-Karten-Firmware karte.bin. Aktualisierungen uebernehmen die vorhandene karte.bin von der Box und bringen den zugehoerigen GPL-Quelltext-Tarball im selben Release mit.",
+  "aktuell": "1.0.3",
+  "versionen": [
+    {
+      "version": "1.0.3",
+      "datum": "2026-12-28",
+      "aenderungen": [
+        "Erste vollstaendige Auslieferung von TheoVDR 1.0.3 mit USB-Stick-Abbild (129,00 MiB), oeffentlichem A/B-Abbild, GPL-/LGPL-Quelltextarchiv und bebilderter Schritt-fuer-Schritt-Installationsanleitung (QEMU-Bildschirmfotos, Kontron-KT690-BIOS-Beleg F11/Entf)",
+        "Einheitlicher Produktname TheoVDR 1.0.3 in TV-Oberflaeche (skinavg, avgsetup), Web-App (avgphone) und USB-Assistent; gepruefte Uebernahme von Einstellungen, Sendern, Timern, NAS-Daten und Handy-Kopplungen beim Upgrade von 1.0.2",
+        "Lesbarkeit des USB-Startmenues verbessert (saubere ASCII-Startzeile in SYSLINUX, hoher Kontrast der Auswahlzeile auf VGA)"
+      ],
+      "abbild": {
+        "url": "https://github.com/torsten-liermann/theovdr/releases/download/v1.0.3/theovdr-1.0.3-public.zst",
+        "sig_url": "https://github.com/torsten-liermann/theovdr/releases/download/v1.0.3/theovdr-1.0.3-public.zst.sig",
+        "sha256": "5c352ffcc99cf777368ea6bdf580f7013c5e76f04ae22425ecdcfc386d2e0eac",
+        "groesse_bytes": 24776437,
+        "enthaelt_karte_bin": false
+      },
+      "quellen_gpl": {
+        "url": "https://github.com/torsten-liermann/theovdr/releases/download/v1.0.3/theovdr-1.0.3-quellen.tar.xz",
+        "sha256": "7847103fdba17c1cf022391e15d7079ea43f0965ce990248d95817284c79a9ad",
+        "groesse_bytes": 5869556
+      }
+    },
+    {
+      "version": "1.0.2",
+      "datum": "2026-12-28",
+      "aenderungen": [
+        "HD-Karten-Ausgangsschutz (Patch 13): einheitlicher Audio-/Video-Ausgangsvertrag mit SPS-Gatter, OSD-Schattenpuffer und sched_yield gegen Stillstaende",
+        "Oeffentlicher Release-Schluessel (Ed25519) und GitHub-Datenquelle/Releases eingerichtet; noch nicht vorhandenes Repository gilt ohne Fehlermeldung als 'keine Neuigkeiten'",
+        "Leerlauf-CPU-Last und Kanalumschalt-Ausreisser gesenkt: Sekundentakt-Forks in net-manager/init/vdr-run beseitigt, mcli-PowerSave + sperrfreie PID-Bitmap + ereignisgesteuerter Filterpuffer, EPGPauseAfterScan=1",
+        "Geraetekorrekturen aus 1.0.1 enthalten: JSON-Dezimaltrennzeichen unter de_DE.UTF-8, aktive Tuner in Ersteinrichtung Schritt 3, Auto-Neuzeichnung & Mehrsektions-NIT bei Sendersuche, direkte Sendungsinfo auf Info/? trotz tvguide"
+      ],
+      "abbild": {
+        "url": "https://github.com/torsten-liermann/theovdr/releases/download/v1.0.2/theovdr-1.0.2-public.zst",
+        "sig_url": "https://github.com/torsten-liermann/theovdr/releases/download/v1.0.2/theovdr-1.0.2-public.zst.sig",
+        "sha256": "a22eacdcca826dafbf96dd051d74c79aeab47fee5f8c366ec0424d76ece3c2df",
+        "groesse_bytes": 24811214,
+        "enthaelt_karte_bin": false
+      },
+      "quellen_gpl": {
+        "url": "https://github.com/torsten-liermann/theovdr/releases/download/v1.0.2/theovdr-1.0.2-quellen.tar.xz",
+        "sha256": "8478833c327912d2ee0c5b95ae7765bceb4dc8d5ebaaddba8a1688be5ab7467d",
+        "groesse_bytes": 5820452
+      }
+    }
+  ]
+}

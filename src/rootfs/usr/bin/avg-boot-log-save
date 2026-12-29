@@ -1,0 +1,108 @@
+#!/bin/sh
+# Sichert Startprotokolle, Zustand und Uebernahmebericht atomar auf Partition 2
+# unter /aufnahme/vdr/protokoll/ (begrenzt auf hoechstens 10 Starts, Review 5 Befund 4).
+#
+# Schreibt ausschliesslich, wenn /aufnahme rw eingehaengt und /aufnahme/vdr vorhanden
+# ist (Regel R1). Aendert niemals 378-Dateien oder Benutzeraufnahmen (Regel R2).
+set -u
+
+PHASE=${1:-update}
+MAX_STARTS=10
+
+grep -q ' /aufnahme ext4 rw,' /proc/mounts 2>/dev/null || exit 0
+[ -d /aufnahme/vdr ] || exit 0
+
+PROTO_ROOT="/aufnahme/vdr/protokoll"
+mkdir -p "$PROTO_ROOT" || exit 1
+
+copy_atomic() {
+    src="$1"
+    dst="$2"
+    [ -r "$src" ] || return 0
+    tmp="${dst}.tmp.$$"
+    if tail -c 262144 "$src" >"$tmp" 2>/dev/null && mv -f "$tmp" "$dst"; then
+        return 0
+    fi
+    rm -f "$tmp" 2>/dev/null || :
+    return 1
+}
+
+# Pro Start genau ein monoton nummerierter Ordner start-NNNNNN-YYYYMMDDTHHMMSSZ
+BOOT_DIR=""
+if [ -r /run/boot.proto_dir ]; then
+    cand=$(cat /run/boot.proto_dir 2>/dev/null || :)
+    case "$cand" in
+        "$PROTO_ROOT"/start-[0-9][0-9][0-9][0-9][0-9][0-9]-*)
+            if [ -d "$cand" ] && [ ! -L "$cand" ]; then
+                BOOT_DIR="$cand"
+            fi
+            ;;
+    esac
+fi
+
+if [ -z "$BOOT_DIR" ]; then
+    last_seq=0
+    for d in "$PROTO_ROOT"/start-[0-9][0-9][0-9][0-9][0-9][0-9]-*; do
+        [ -d "$d" ] && [ ! -L "$d" ] || continue
+        bn=${d##*/}
+        seq_str=$(printf '%s\n' "$bn" | awk -F- '{print $2}')
+        case "$seq_str" in
+            [0-9][0-9][0-9][0-9][0-9][0-9])
+                seq_num=$(awk -v s="$seq_str" 'BEGIN{print s + 0}')
+                [ "$seq_num" -gt "$last_seq" ] && last_seq=$seq_num
+                ;;
+        esac
+    done
+    next_seq=$((last_seq + 1))
+    ts=$(date -u '+%Y%m%dT%H%M%SZ' 2>/dev/null || echo "00000000T000000Z")
+    BOOT_DIR=$(printf '%s/start-%06d-%s' "$PROTO_ROOT" "$next_seq" "$ts")
+    mkdir -p "$BOOT_DIR" || exit 1
+    printf '%s\n' "$BOOT_DIR" >/run/boot.proto_dir.tmp.$$ && mv -f /run/boot.proto_dir.tmp.$$ /run/boot.proto_dir || :
+fi
+
+copy_atomic /run/log/boot.log "$BOOT_DIR/boot.log" || :
+copy_atomic /run/log/migrate-sync.log "$BOOT_DIR/migrate-sync.log" || :
+copy_atomic /run/boot.status "$BOOT_DIR/boot.status" || :
+copy_atomic /run/health.status "$BOOT_DIR/health.status" || :
+copy_atomic /run/watchdog.status "$BOOT_DIR/watchdog.status" || :
+copy_atomic /aufnahme/vdr/boot-probe.state "$BOOT_DIR/boot-probe.state" || :
+copy_atomic /aufnahme/vdr/boot-health.state "$BOOT_DIR/boot-health.state" || :
+copy_atomic /aufnahme/vdr/migration-378.report.txt "$BOOT_DIR/migration-378.report.txt" || :
+copy_atomic /aufnahme/vdr/migration-378.report.json "$BOOT_DIR/migration-378.report.json" || :
+
+meta_tmp="$BOOT_DIR/meta.txt.tmp.$$"
+{
+    printf 'phase=%s\n' "$PHASE"
+    printf 'timestamp=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo ?)"
+    printf 'slot=%s\n' "$(cat /run/boot.slot 2>/dev/null || echo none)"
+    printf 'variant=%s\n' "$(cat /etc/avg.variant 2>/dev/null || echo ?)"
+    printf 'pending=%s\n' "$(cat /run/boot.pending 2>/dev/null || echo ?)"
+    printf 'committed=%s\n' "$(cat /run/boot.committed 2>/dev/null || echo none)"
+    printf 'bestaetigt=%s\n' "$(test -f /run/bestaetigt && echo 1 || echo 0)"
+    printf 'storage_mode=%s\n' "$(cat /run/storage.mode 2>/dev/null || echo ?)"
+    printf 'adv_cleared_early=%s\n' "$(cat /run/boot.adv_cleared_early 2>/dev/null || echo 0)"
+} >"$meta_tmp" 2>/dev/null && mv -f "$meta_tmp" "$BOOT_DIR/meta.txt" || rm -f "$meta_tmp" 2>/dev/null || :
+
+# Auf hoechstens MAX_STARTS (10) Startordner begrenzen (aelteste entfernen)
+list_dirs=$(ls -1d "$PROTO_ROOT"/start-[0-9][0-9][0-9][0-9][0-9][0-9]-* 2>/dev/null | sort || :)
+total=$(printf '%s\n' "$list_dirs" | grep -c '^/' || echo 0)
+if [ "$total" -gt "$MAX_STARTS" ]; then
+    drop=$((total - MAX_STARTS))
+    printf '%s\n' "$list_dirs" | head -n "$drop" | while IFS= read -r old_d; do
+        case "$old_d" in
+            "$PROTO_ROOT"/start-[0-9][0-9][0-9][0-9][0-9][0-9]-*)
+                if [ -d "$old_d" ] && [ ! -L "$old_d" ] && [ "$old_d" != "$BOOT_DIR" ]; then
+                    rm -rf "$old_d" 2>/dev/null || :
+                fi
+                ;;
+        esac
+    done
+fi
+
+# Flugschreiber-Mitschnitte unter /aufnahme/vdr/protokoll/stillstand begrenzen (max. 3 & 150 MiB)
+if [ -x /usr/bin/avg-stillstand-prune ] && [ -d "$PROTO_ROOT/stillstand" ]; then
+    /usr/bin/avg-stillstand-prune "$PROTO_ROOT/stillstand" >/dev/null 2>&1 || :
+fi
+
+sync 2>/dev/null || :
+exit 0

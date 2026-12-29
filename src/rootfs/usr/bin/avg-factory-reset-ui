@@ -1,0 +1,7 @@
+#!/bin/sh
+# Oeffnet nach Schliessen des Befehle-Menues den zweistufigen Bestaetigungsdialog
+# "Fuer Weitergabe zuruecksetzen" im Plugin avgsetup (keine Ausgabe auf stdout,
+# damit VDR das Befehle-Menue sofort schliesst).
+set -eu
+: >/run/avgsetup.open_reset
+exit 0

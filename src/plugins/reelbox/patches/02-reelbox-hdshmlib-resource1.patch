@@ -1,0 +1,141 @@
+diff -ruN '--exclude=*.o' '--exclude=*.so*' '--exclude=.dependencies' p1/HdCommChannel.c p2/HdCommChannel.c
+--- p1/HdCommChannel.c	2022-06-06 07:58:30.000000000 +0200
++++ p2/HdCommChannel.c	2026-12-26 20:06:03.227268233 +0100
+@@ -46,6 +46,7 @@
+     namespace HdCommChannel
+     {
+         ::hd_data_t volatile *hda = NULL;
++        static ::hdshm_area_t *hdaArea = NULL;
+         Channel chStream1;
+         Channel chOsd;
+         int aspect_changed=0;
+@@ -104,6 +105,18 @@
+ 
+         void Channel::Close() NO_THROW
+         {
++            if (ch_) {
++                if (ch_->control_area) {
++                    hd_free_area(ch_->control_area);
++                    ch_->control_area = NULL;
++                }
++                if (ch_->data_area[0]) {
++                    hd_free_area(ch_->data_area[0]);
++                    ch_->data_area[0] = NULL;
++                }
++                free(ch_);
++                ch_ = NULL;
++            }
+         }
+ 
+         void Channel::Open(int chNum)
+@@ -150,11 +163,10 @@
+             int bufferSize = hd_channel_write_start(ch_, &buffer, ch_packet_size, 0);
+             if (!bufferSize)
+             {
+-                for ( int n = 0; n < 2000000 && !bufferSize; n += 5000)
++                for ( int n = 0; n < 500000 && !bufferSize && hda->hdp_running && !hda->hd_shutdown; n += 5000)
+                 {
+                    ::usleep(5000);
+                     bufferSize = hd_channel_write_start(ch_, &buffer, ch_packet_size, 0);
+-//esyslog("reelbox send err1\n");
+                 }
+             }
+             if (bufferSize)
+@@ -186,6 +198,11 @@
+             chStream1.Close();
+             dsyslog_rb("HDE: call chOsd.Close()\n");
+             chOsd.Close();
++            if (hdaArea) {
++                hd_free_area(hdaArea);
++                hdaArea = NULL;
++            }
++            hda = NULL;
+             dsyslog_rb("HDE: call ::hd_deinit(0)\n");
+             ::hd_deinit(0);
+             dsyslog_rb("HDE: finished\n");
+@@ -458,26 +475,18 @@
+ //                REEL_THROW();
+             }
+ 
++            hdaArea = area;
+             hda = (::hd_data_t volatile *)area->mapped;
+-            for(int n = 0; n <= nmax; n++) {
+-                dsyslog_rb("HDE: set hdp_enable=0\n");
+-                hda->hdp_enable = 0;
+-                dsyslog_rb("HDE: set hdp_enable=0 executed\n");
+-		        dsyslog_rb("HDE: check for hdp_running=0\n");
+-                if (!hda->hdp_running)
+-                    break;
+-                isyslog_rb("HDE: wait for stopped hdplayer (%i/%i)\n", n, nmax);
+-                sleep(1);
+-            }
+-            for(int n=0; n<= nmax; n++) {
+-		        dsyslog_rb("HDE: set hdp_enable=1\n");
+-                hda->hdp_enable = 1;
+-                dsyslog_rb("HDE: set hdp_enable=1 executed\n");
+-		        dsyslog_rb("HDE: check for hdp_running\n");
+-                if (hda->hdp_running)
+-                    break;
+-                isyslog_rb("HDE: wait for hdplayer (%i/%i)\n", n, nmax);
+-                sleep(1);
++            /* If ehd-ctl already booted a fresh running hdplayer, attach directly. */
++            if (!hda->hdp_running || hda->hd_shutdown) {
++                hda->hd_shutdown = 0;
++                for(int n=0; n<= nmax; n++) {
++                    hda->hdp_enable = 1;
++                    if (hda->hdp_running)
++                        break;
++                    isyslog_rb("HDE: wait for hdplayer (%i/%i)\n", n, nmax);
++                    sleep(1);
++                }
+             }
+             if (hda->hdp_running) {
+                 isyslog_rb("HDE: hdplayer is running\n");
+diff -ruN '--exclude=*.o' '--exclude=*.so*' '--exclude=.dependencies' p1/hdchannel.c p2/hdchannel.c
+--- p1/hdchannel.c	2022-06-06 07:58:30.000000000 +0200
++++ p2/hdchannel.c	2026-12-26 20:06:03.195268297 +0100
+@@ -1 +1,21 @@
++#define hd_channel_free_areas hd_channel_free_areas_upstream_buggy
+ #include "hdchannel/hdchannel.c"
++#undef hd_channel_free_areas
++
++/* Upstream casts control_area instead of control_area->mapped, corrupting hdshm_area_t. */
++void hd_channel_free_areas_fixed(hd_channel_t *handle)
++{
++    if (!handle)
++        return;
++    if (handle->control_area && handle->control_area->mapped) {
++        hd_channel_control_t *bcc = (hd_channel_control_t *)handle->control_area->mapped;
++        if (handle->creator)
++            bcc->state = 0;
++    }
++    hd_free_area(handle->control_area);
++    handle->control_area = NULL;
++    if (handle->data_area[0]) {
++        hd_free_area(handle->data_area[0]);
++        handle->data_area[0] = NULL;
++    }
++}
+diff -ruN '--exclude=*.o' '--exclude=*.so*' '--exclude=.dependencies' p1/hdshmlib.c p2/hdshmlib.c
+--- p1/hdshmlib.c	2022-06-06 07:58:30.000000000 +0200
++++ p2/hdshmlib.c	2026-12-26 20:06:03.195268297 +0100
+@@ -1 +1 @@
+-#include "hostlib/hdshmlib.c"
++#include "hdshmlib_pci.c"
+diff -ruN '--exclude=*.o' '--exclude=*.so*' '--exclude=.dependencies' p1/reelbox.c p2/reelbox.c
+--- p1/reelbox.c	2022-06-06 07:58:30.000000000 +0200
++++ p2/reelbox.c	2026-12-26 20:06:03.227268233 +0100
+@@ -272,11 +272,8 @@
+ 
+     void Plugin::Stop() NO_THROW
+     {
+-        if (RBSetup.usehdext)
+-        {
+-            HdCommChannel::Exit();
+-        }
+-        else
++        /* Keep HDA/channels mapped until ~Plugin(), after VDR destroys OSD and ReelBoxDevice. */
++        if (!RBSetup.usehdext)
+         {
+             Bsp::BspCommChannel::Destroy();
+         }

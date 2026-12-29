@@ -1,0 +1,107 @@
+=encoding utf8
+
+=for syntax specification:
+https://perldoc.perl.org/perlpod
+
+=head1 NAME
+
+F<noannounce.conf> – events not to be announced by OSD
+
+=head1 DESCRIPTION
+
+This file contains a events not to be announced by OSD when found
+by the search-timer background thread.
+
+If you press one of the keys C<OK> or C<0> to C<9> during an event announcement,
+you will be asked whether you want to disable future announcements permanently
+(keys C<OK> or C<0>) or just for the next 1 to 9 days (corresponding to the keys
+C<1> to C<9>). If you confirm by pressing the key C<OK> again, the setting will
+be applied.
+
+=head1 FORMAT
+
+Every line represents an event not to be announced,
+comprising the following fields:
+
+=over 4
+
+=item B<1 – Title>
+
+String with the event's title.
+
+=item B<2 – Subtitle ("episode")>
+
+String with the event's subtitle, which often refers to the
+episode of a series.
+
+=item B<3 – Channel identifier>
+
+String with the event's channel identifier in VDR notation
+(e.g., C<S19.2E-1-1019-10301>).
+
+=item B<4 – Start time>
+
+The event's start date and time in I<Epoch> encoding
+(i.e., seconds since 1970-01-01 00:00 UTC).
+
+=item B<5 – Time of next announcement>
+
+The date and time of the event's next announcement in I<Epoch> encoding
+(i.e., seconds since 1970-01-01 00:00 UTC).
+
+A value of 0 permanently disables future announcements.
+
+=back
+
+Fields are separated by C<:> characters. Thus, a C<:> character
+in title or subtitle will be translated to a C<|> character.
+
+=head1 AUTHORS (man pages)
+
+Originally provided by Mike Constabel <epgsearch (at) constabel (dot) net>.
+
+Revised and adapted to recent plugin features by the current maintainers.
+
+=head1 PROJECT SITE
+
+The plugin is maintained as GitHub project:
+
+L<https://github.com/vdr-projects/vdr-plugin-epgsearch/>
+
+=head1 REPORTING BUGS
+
+Issues can be reported, and features be suggested, through the project's
+bug tracker:
+
+L<https://github.com/vdr-projects/vdr-plugin-epgsearch/issues/>
+
+=head1 COPYRIGHT and LICENSE
+
+Copyright (C) 2004-2010 Christian Wieninger
+
+Copyright © 2011-2025 TomJoad (VDR-Portal), et al.
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+Or, point your browser to L<https://www.gnu.org/licenses/old-licenses/gpl-2.0.html>
+
+The original author can be reached via L<cwieninger@gmx.de>.
+
+Current maintainers can be reached via the project's GitHub site (see above).
+
+The MD5 code has been derived from the MD5 Message-Digest Algorithm of RSA Data Security, Inc.
+
+=head1 SEE ALSO
+
+B<epgsearch>(1)

@@ -1,0 +1,86 @@
+#!/bin/sh
+# Einmalige Zeit- und Weckgrund-Vorbereitung beim Systemstart für VDR 2.8.4.
+# Liest die Hardwareuhr höchstens einmal je Boot (/run/rtc.loaded), aktiviert
+# DVB-TDT in setup.conf und koppelt Timer-Weckstarts an CheckManualStart(600).
+set -u
+export TZ="CET-1CEST,M3.5.0/2,M10.5.0/3"
+
+CFG_DIR=${VDR_CFG_DIR:-/run/vdr/cfg}
+RUN_DIR=${AVGPANEL_RUN_DIR:-/run/avgpanel}
+HWCLOCK_BIN=${HWCLOCK_BIN:-hwclock}
+RTC_FLAG=${AVG_RTC_LOADED_FLAG:-/run/rtc.loaded}
+
+# 1. Hardwareuhr genau einmal beim Systemstart übernehmen, nie bei VDR-Neustart
+if [ "${AVG_SKIP_HWCLOCK:-0}" != "1" ] && [ ! -f "$RTC_FLAG" ]; then
+    if [ -c /dev/rtc0 ] || [ -c /dev/rtc ]; then
+        timeout 2 "$HWCLOCK_BIN" -s -u >/dev/null 2>&1 || :
+    fi
+    : >"$RTC_FLAG" 2>/dev/null || :
+fi
+
+NOW_EPOCH=${AVG_NOW_EPOCH:-$(date +%s)}
+SETUP_CONF="$CFG_DIR/setup.conf"
+CHANNELS_CONF="$CFG_DIR/channels.conf"
+WAKE_REASON="$RUN_DIR/wakeup.reason"
+
+[ -d "$CFG_DIR" ] || exit 0
+[ -f "$SETUP_CONF" ] || : >"$SETUP_CONF"
+
+set_conf_key() {
+    tmp="$SETUP_CONF.tmp.$$"
+    awk -v k="$1" -v v="$2" '
+        $0 ~ ("^[[:space:]]*" k "[[:space:]]*=") { print k " = " v; f = 1; next }
+        { print }
+        END { if (!f) print k " = " v }
+    ' "$SETUP_CONF" >"$tmp" && mv -f "$tmp" "$SETUP_CONF" || rm -f "$tmp"
+}
+
+get_conf_key() {
+    awk -v k="$1" '
+        $0 ~ ("^[[:space:]]*" k "[[:space:]]*=") {
+            sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); print; exit
+        }
+    ' "$SETUP_CONF" 2>/dev/null || :
+}
+
+# 2. DVB-TDT-Zeitsynchronisation in setup.conf sicherstellen
+cur_sst=$(get_conf_key SetSystemTime)
+[ -z "$cur_sst" ] || [ "$cur_sst" = "0" ] && set_conf_key SetSystemTime 1
+
+cur_tp=$(get_conf_key TimeTransponder)
+cur_src=$(get_conf_key TimeSource)
+if [ -z "$cur_tp" ] || [ "$cur_tp" = "0" ] || [ -z "$cur_src" ]; then
+    if [ -r "$CHANNELS_CONF" ]; then
+        cur_ch=$(get_conf_key CurrentChannel)
+        case "$cur_ch" in ''|*[!0-9]*) cur_ch=1 ;; esac
+        pair=$(awk -F: -v want="$cur_ch" '
+            /^[[:space:]]*($|:|#)/ { next }
+            NF >= 4 {
+                idx++; freq = int($2 + 0); src = $4
+                if (freq <= 0 || src == "") next
+                while (freq > 20000) freq = int(freq / 1000)
+                if (first == "") first = src " " freq
+                if (idx == want) { print src " " freq; done = 1; exit }
+            }
+            END { if (!done && first != "") print first }
+        ' "$CHANNELS_CONF")
+        if [ -n "$pair" ]; then
+            set_conf_key TimeSource "${pair%% *}"
+            set_conf_key TimeTransponder "${pair#* }"
+        fi
+    fi
+fi
+
+# 3. Timer-Weckstart (AVR b[4]==5) an VDRs CheckManualStart(600) koppeln
+if [ -r "$WAKE_REASON" ] && grep -qx 'timer' "$WAKE_REASON" 2>/dev/null; then
+    cur_nwt=$(get_conf_key NextWakeupTime)
+    case "$cur_nwt" in ''|*[!0-9]*) cur_nwt=0 ;; esac
+    in_window=$(awk -v t="$cur_nwt" -v n="$NOW_EPOCH" 'BEGIN{
+        d = t - n; if (d < 0) d = -d; print (t > 0 && d <= 600) ? 1 : 0
+    }')
+    if [ "$in_window" != "1" ]; then
+        set_conf_key NextWakeupTime "$(awk -v n="$NOW_EPOCH" 'BEGIN{printf "%.0f\n", n + 300}')"
+    fi
+fi
+
+exit 0

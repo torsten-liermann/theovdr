@@ -1,0 +1,18 @@
+# Eigenstaendige Debian-12-Bauumgebung (ohne Host-Abhaengigkeiten)
+FROM debian:12-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+      build-essential pkg-config gettext patch python3 dpkg-dev \
+      golang-go libfreetype-dev libfontconfig-dev libjpeg-dev libpng-dev \
+      libxml2-dev libcap-dev zlib1g-dev zstd xz-utils cpio nasm \
+      busybox util-linux fdisk ethtool e2fsprogs dosfstools \
+      syslinux syslinux-common mtools ca-certificates \
+      fonts-lato fonts-dejavu-core locales linux-image-amd64 && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+CMD ["bash", "./build.sh", "all"]

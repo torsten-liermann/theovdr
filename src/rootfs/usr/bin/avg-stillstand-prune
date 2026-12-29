@@ -1,0 +1,149 @@
+#!/bin/sh
+# Begrenzt Flugschreiber-Mitschnitte im Dauerbetrieb:
+#   - hoechstens 3 Mitschnitte (STILLSTAND_MAX_FILES, Vorgabe 3)
+#   - hoechstens 150 MiB gesamt (STILLSTAND_MAX_BYTES, Vorgabe 157286400)
+#   - aelteste zuerst loeschen (nach mtime aufsteigend, bei Gleichstand nach Name)
+#
+# Regeln R1-R3:
+#   - Standardmaessig nur auf /aufnahme/vdr/protokoll/stillstand (bei rw-Mount /aufnahme)
+#     oder /run/stillstand zulaessig.
+#   - Loescht niemals Symlinks, Verzeichnisse oder Dateien ausserhalb des Zielordners.
+#   - Loescht keine Datei, die VDR gerade offen haelt.
+set -u
+
+DIR="${1:-/aufnahme/vdr/protokoll/stillstand}"
+MAX_FILES="${STILLSTAND_MAX_FILES:-3}"
+MAX_BYTES="${STILLSTAND_MAX_BYTES:-157286400}"
+
+case "$MAX_FILES" in ''|*[!0-9]*) MAX_FILES=3 ;; esac
+case "$MAX_BYTES" in ''|*[!0-9]*) MAX_BYTES=157286400 ;; esac
+
+if [ "${AVG_STILLSTAND_ALLOW_DIR:-0}" != "1" ]; then
+    case "$DIR" in
+        /aufnahme/vdr/protokoll/stillstand)
+            grep -q ' /aufnahme ext4 rw,' /proc/mounts 2>/dev/null || exit 0
+            ;;
+        /run/stillstand)
+            ;;
+        *)
+            printf 'avg-stillstand-prune: unzulaessiges Zielverzeichnis: %s\n' "$DIR" >&2
+            exit 2
+            ;;
+    esac
+fi
+
+[ -d "$DIR" ] && [ ! -L "$DIR" ] || exit 0
+
+vdr_pid=""
+if [ -r /run/vdr/vdr.pid ]; then
+    vdr_pid=$(cat /run/vdr/vdr.pid 2>/dev/null || :)
+    case "$vdr_pid" in ''|*[!0-9]*) vdr_pid="" ;; esac
+fi
+
+is_open_by_vdr() {
+    [ -n "$vdr_pid" ] && [ -d "/proc/$vdr_pid/fd" ] || return 1
+    tgt="$1"
+    for fd in "/proc/$vdr_pid/fd"/*; do
+        [ -L "$fd" ] || continue
+        lnk=$(readlink "$fd" 2>/dev/null || :)
+        [ "$lnk" = "$tgt" ] && return 0
+    done
+    return 1
+}
+
+rows=""
+for f in "$DIR"/*; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    bn=${f##*/}
+    st=$(stat -c '%Y %s' "$f" 2>/dev/null) || continue
+    mt=${st%% *}
+    sz=${st##* }
+    case "$mt" in ''|*[!0-9]*) mt=0 ;; esac
+    case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+    case "$bn" in
+        *.ehdrec)    stem=${bn%.ehdrec} ;;
+        *.playerlog) stem=${bn%.playerlog} ;;
+        *)           stem="$bn" ;;
+    esac
+    op=0
+    is_open_by_vdr "$f" && op=1
+    rows="${rows}${stem}|${mt}|${sz}|${op}|${bn}
+"
+done
+
+[ -n "$rows" ] || exit 0
+
+plan=$(printf '%s' "$rows" | awk -F '|' '
+NF >= 5 {
+    s = $1; mt = $2 + 0; sz = $3 + 0; op = $4 + 0; bn = $5
+    if (!(s in seen)) {
+        seen[s] = 1
+        st_mt[s] = mt
+        st_sz[s] = sz
+        st_op[s] = op
+        st_files[s] = bn
+    } else {
+        if (mt > st_mt[s]) st_mt[s] = mt
+        st_sz[s] += sz
+        if (op > st_op[s]) st_op[s] = op
+        st_files[s] = st_files[s] "," bn
+    }
+}
+END {
+    for (s in seen) {
+        printf "%012d|%s|%.0f|%d|%s\n", st_mt[s], s, st_sz[s], st_op[s], st_files[s]
+    }
+}' | sort -t '|' -k1,1n -k2,2)
+
+[ -n "$plan" ] || exit 0
+
+total_stems=$(printf '%s\n' "$plan" | wc -l | awk '{print $1 + 0}')
+total_bytes=$(printf '%s\n' "$plan" | awk -F '|' '{ s += ($3 + 0) } END { printf "%.0f\n", s + 0 }')
+
+need_prune=$(awk -v tf="$total_stems" -v mf="$MAX_FILES" -v tb="$total_bytes" -v mb="$MAX_BYTES" \
+    'BEGIN { print ((tf + 0 > mf + 0) || (tb + 0 > mb + 0)) ? 1 : 0 }')
+[ "$need_prune" = "1" ] || exit 0
+
+victims=$(printf '%s\n' "$plan" | awk -F '|' -v maxf="$MAX_FILES" -v maxb="$MAX_BYTES" -v totf="$total_stems" -v totb="$total_bytes" '
+BEGIN { maxf += 0; maxb += 0; totf += 0; totb += 0 }
+{
+    sz = $3 + 0
+    op = $4 + 0
+    files = $5
+    if (totf <= maxf && totb <= maxb) exit 0
+    if (op != 0) next
+    print files
+    totf -= 1
+    totb -= sz
+}')
+
+[ -n "$victims" ] || exit 0
+
+rm_rc=0
+printf '%s\n' "$victims" | (
+    err=0
+    while IFS= read -r flist; do
+        [ -n "$flist" ] || continue
+        old_ifs=$IFS
+        IFS=','
+        for bn in $flist; do
+            IFS=$old_ifs
+            [ -n "$bn" ] || continue
+            case "$bn" in */*|.|..) continue ;; esac
+            target="$DIR/$bn"
+            if [ -f "$target" ] && [ ! -L "$target" ]; then
+                if ! rm -f -- "$target"; then
+                    printf 'avg-stillstand-prune: Konnte %s nicht loeschen\n' "$target" >&2
+                    err=1
+                fi
+            fi
+        done
+        IFS=$old_ifs
+    done
+    exit "$err"
+) || rm_rc=$?
+
+case "$DIR" in
+    /aufnahme/*) sync 2>/dev/null || : ;;
+esac
+exit "$rm_rc"

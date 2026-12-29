@@ -1,0 +1,9 @@
+{
+  "name": "TheoVDR",
+  "slug": "theovdr",
+  "subtitle": "VDR für die ReelBox Avantgarde II",
+  "version": "1.0.3",
+  "repo": "torsten-liermann/theovdr",
+  "daten_dir": "daten",
+  "daten_branch": "main"
+}

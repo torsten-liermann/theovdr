@@ -1,0 +1,226 @@
+#!/bin/sh
+# Installiert ein bereits per Ed25519 und SHA-256 geprueftes oeffentliches
+# Software-Abbild in den freien A/B-Slot (vdr_a oder vdr_b) auf sda1.
+#
+# Regeln R1-R3 (vdrinstall):
+#   - Nur im gueltigen Festplattenbetrieb (/run/storage.mode == hdd).
+#   - Ueberschreibt NIEMALS den aktuell aktiven Slot oder DEFAULT.
+#   - Oeffentliche Abbilder enthalten keine karte.bin: falls auf der laufenden
+#     Box /fw/karte.bin vorhanden ist, wird sie vorab einmalig mit SHA-256-
+#     Pruefung auf /aufnahme/vdr/fw/karte.bin und /BOOT/KARTE.BIN (sda1) gesichert.
+#   - Schreibt atomar VDR_X.NEW -> sync -> SHA-256 -> mv -> VDR_X.ZST -> sync.
+#   - Setzt SYSLINUX-ADV --once auf den neuen Slot; DEFAULT bleibt unveraendert
+#     (15-Minuten-Probebetrieb + automatischer Rueckfall durch avg-boot-confirm).
+#   - Sperrt sda1 bei jedem Ausgang wieder strikt ro (blockdev --setro).
+set -eu
+umask 077
+
+IMG=""
+WANT_SHA=""
+WANT_VER=""
+WANT_SLOT=""
+ALLOW_DOWNGRADE=0
+NO_REBOOT=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --image)           IMG="$2"; shift 2 ;;
+        --sha256)          WANT_SHA="$2"; shift 2 ;;
+        --version)         WANT_VER="$2"; shift 2 ;;
+        --slot)            WANT_SLOT="$2"; shift 2 ;;
+        --allow-downgrade) ALLOW_DOWNGRADE=1; shift ;;
+        --no-reboot)       NO_REBOOT=1; shift ;;
+        *) echo "FEHLER: Unbekannter Parameter: $1" >&2; exit 64 ;;
+    esac
+done
+
+test -s "$IMG"
+test -n "$WANT_SHA"
+test -n "$WANT_VER"
+
+BOOTCTL="${AVG_BOOTCTL:-/usr/bin/avg-bootctl}"
+PART1="${AVG_BOOT_PART:-$(cat /run/boot.dev 2>/dev/null || cat /run/boot.part 2>/dev/null || echo /dev/sda1)}"
+DISK="${AVG_DISK:-/dev/$(basename "$(readlink -f "/sys/class/block/$(basename "$PART1")/..")")}"
+MNT="${AVG_OTA_MNT:-/run/ota-boot}"
+ACTIVE_SLOT="${AVG_ACTIVE_SLOT:-$(cat /run/boot.slot 2>/dev/null || true)}"
+STORAGE_MODE="${AVG_STORAGE_MODE:-$(cat /run/storage.mode 2>/dev/null || echo ram)}"
+
+test "$STORAGE_MODE" = "hdd"
+test -b "$DISK"
+test -b "$PART1"
+test -x "$BOOTCTL"
+
+# SHA-256 des geladenen Abbilds erneut pruefen (R3: kein blinder Schreibvorgang)
+got_img_sha=$(sha256sum "$IMG" | cut -d' ' -f1)
+test "$got_img_sha" = "$WANT_SHA"
+
+# Aktiven Slot und freien Ziel-Slot eindeutig bestimmen
+case "$ACTIVE_SLOT" in
+    vdr_a) free_slot="vdr_b" ;;
+    vdr_b) free_slot="vdr_a" ;;
+    *) echo "FEHLER: Ungueltiger aktiver Slot '$ACTIVE_SLOT'" >&2; exit 11 ;;
+esac
+if [ -n "$WANT_SLOT" ] && [ "$WANT_SLOT" != "$free_slot" ]; then
+    echo "FEHLER: Angeforderter Ziel-Slot '$WANT_SLOT' ist nicht der freie Slot '$free_slot'" >&2
+    exit 12
+fi
+
+case "$free_slot" in
+    vdr_a) target_file="VDR_A.ZST"; target_tmp="VDR_A.NEW" ;;
+    vdr_b) target_file="VDR_B.ZST"; target_tmp="VDR_B.NEW" ;;
+esac
+
+mkdir -p "$MNT"
+cleanup() {
+    rc=$?
+    clean_rc=0
+    if grep -q " $MNT " /proc/mounts 2>/dev/null; then
+        if ! umount "$MNT"; then
+            echo "FEHLER: umount $MNT fehlgeschlagen" >&2
+            clean_rc=1
+        fi
+    fi
+    sync || clean_rc=1
+    blockdev --setro "$PART1" || clean_rc=1
+    # Disk selbst bleibt rw, da sda2 (/aufnahme) im laufenden Betrieb rw ist!
+    if [ "$rc" -ne 0 ]; then
+        exit "$rc"
+    fi
+    exit "$clean_rc"
+}
+trap cleanup EXIT
+
+# 1. Startpartition rein lesend pruefen
+mount -t vfat -o codepage=437,iocharset=iso8859-1,ro,nosuid,nodev,noexec "$PART1" "$MNT"
+
+ld_name="ldlinux.sys"
+[ -f "$MNT/LDLINUX.SYS" ] && ld_name="LDLINUX.SYS"
+test -f "$MNT/$ld_name"
+
+st_before=$("$BOOTCTL" status "$MNT")
+cur_default=$(printf '%s\n' "$st_before" | awk -F= '$1=="default"{print $2}')
+test -n "$cur_default"
+test "$cur_default" != "missing" && test "$cur_default" != "invalid"
+if [ "$free_slot" = "$cur_default" ]; then
+    echo "FEHLER: Ziel-Slot $free_slot ist aktueller DEFAULT – Sicherheitsabbruch" >&2
+    exit 13
+fi
+
+# Speicherplatzpruefung inkl. optionaler lokaler karte.bin-Sicherung
+img_kb=$(( ($(stat -c %s "$IMG") + 1023) / 1024 ))
+karte_need_kb=0
+copy_karte_sda1=0
+if [ -s /fw/karte.bin ] && [ ! -s "$MNT/BOOT/KARTE.BIN" ]; then
+    karte_need_kb=$(( ($(stat -c %s /fw/karte.bin) + 1023) / 1024 ))
+fi
+free_kb=$(df -Pk "$MNT" | awk 'NR==2{print $4+0}')
+old_target_kb=0
+if [ -f "$MNT/$target_file" ]; then
+    old_target_kb=$(( ($(stat -c %s "$MNT/$target_file") + 1023) / 1024 ))
+fi
+avail_kb=$((free_kb + old_target_kb))
+need_kb=$((img_kb + 4096))
+if [ "$avail_kb" -lt "$need_kb" ]; then
+    echo "FEHLER: Zu wenig Platz auf $PART1 (verfuegbar=${avail_kb} KiB, benoetigt=${need_kb} KiB)" >&2
+    exit 14
+fi
+if [ "$karte_need_kb" -gt 0 ] && [ "$avail_kb" -ge $((img_kb + karte_need_kb + 4096)) ]; then
+    copy_karte_sda1=1
+fi
+
+umount "$MNT"
+
+# 2. Vorhandene karte.bin von der Box auf /aufnahme/vdr/fw/karte.bin sichern (oeffentliche Updates enthalten sie nicht!)
+if [ -s /fw/karte.bin ] && [ -d /aufnahme/vdr ] && grep -q ' /aufnahme ext4 rw,' /proc/mounts 2>/dev/null; then
+    karte_sha=$(sha256sum /fw/karte.bin | cut -d' ' -f1)
+    mkdir -p /aufnahme/vdr/fw
+    if [ ! -s /aufnahme/vdr/fw/karte.bin ] || [ "$(sha256sum /aufnahme/vdr/fw/karte.bin | cut -d' ' -f1)" != "$karte_sha" ]; then
+        cp /fw/karte.bin /aufnahme/vdr/fw/karte.bin.tmp
+        sync
+        test "$(sha256sum /aufnahme/vdr/fw/karte.bin.tmp | cut -d' ' -f1)" = "$karte_sha"
+        mv -f /aufnahme/vdr/fw/karte.bin.tmp /aufnahme/vdr/fw/karte.bin
+        sync
+    fi
+fi
+
+# 3. Schreibphase auf sda1 (nur sda1 wird kurz rw geschaltet)
+blockdev --setrw "$DISK"
+blockdev --setrw "$PART1"
+test "$(blockdev --getro "$PART1")" = "0"
+
+mount -t vfat -o codepage=437,iocharset=iso8859-1,rw,nosuid,nodev,noexec,noatime "$PART1" "$MNT"
+
+# 3a. Falls /BOOT/KARTE.BIN noch nicht auf sda1 liegt und Platz reicht, als R1-Rueckfall sichern
+if [ "$copy_karte_sda1" = "1" ] && [ -s /fw/karte.bin ] && [ ! -s "$MNT/BOOT/KARTE.BIN" ]; then
+    karte_sha=$(sha256sum /fw/karte.bin | cut -d' ' -f1)
+    mkdir -p "$MNT/BOOT"
+    cp /fw/karte.bin "$MNT/BOOT/KARTE.NEW"
+    sync
+    test "$(sha256sum "$MNT/BOOT/KARTE.NEW" | cut -d' ' -f1)" = "$karte_sha"
+    mv -f "$MNT/BOOT/KARTE.NEW" "$MNT/BOOT/KARTE.BIN"
+    sync
+fi
+
+# 3b. Altes inaktives Slot-Abbild nur entfernen, wenn freier Platz sonst nicht reicht
+rm -f "$MNT/$target_tmp"
+cur_free_kb=$(df -Pk "$MNT" | awk 'NR==2{print $4+0}')
+if [ "$cur_free_kb" -lt $((img_kb + 4096)) ] && [ -f "$MNT/$target_file" ]; then
+    test "$free_slot" != "$cur_default"
+    rm -f "$MNT/$target_file"
+    sync
+fi
+
+# 3c. Neues Abbild atomar schreiben & verifizieren
+cp "$IMG" "$MNT/$target_tmp"
+sync
+test "$(sha256sum "$MNT/$target_tmp" | cut -d' ' -f1)" = "$WANT_SHA"
+mv -f "$MNT/$target_tmp" "$MNT/$target_file"
+sync
+test "$(sha256sum "$MNT/$target_file" | cut -d' ' -f1)" = "$WANT_SHA"
+
+# 3d. Konfiguration pruefen & ADV --once fuer genau einen Probestart setzen (DEFAULT bleibt alt!)
+"$BOOTCTL" verify-cfg "$MNT"
+"$BOOTCTL" set-once "$MNT/$ld_name" "$free_slot"
+sync
+adv_after=$("$BOOTCTL" read-adv "$MNT/$ld_name")
+printf '%s\n' "$adv_after" | grep -q "^adv_copies=2$"
+printf '%s\n' "$adv_after" | grep -q "^once=${free_slot}$"
+
+umount "$MNT"
+blockdev --flushbufs "$PART1"
+blockdev --setro "$PART1"
+
+# 4. Abschlusspruefung rein lesend
+mount -t vfat -o codepage=437,iocharset=iso8859-1,ro,nosuid,nodev,noexec "$PART1" "$MNT"
+test "$(sha256sum "$MNT/$target_file" | cut -d' ' -f1)" = "$WANT_SHA"
+test ! -e "$MNT/$target_tmp"
+st_final=$("$BOOTCTL" status "$MNT")
+printf '%s\n' "$st_final" | grep -q "^default=${cur_default}$"
+printf '%s\n' "$st_final" | grep -q "^once=${free_slot}$"
+umount "$MNT"
+printf '%s\n' "$st_final" >/run/boot.status.tmp.$$ && mv -f /run/boot.status.tmp.$$ /run/boot.status || :
+
+# 5. Probebetrieb fuer den neuen Slot sauber vorbereiten (15-Min-Bestaetigung + Rueckfall)
+if [ -d /aufnahme/vdr ] && grep -q ' /aufnahme ext4 rw,' /proc/mounts 2>/dev/null; then
+    {
+        printf 'slot=%s\n' "$free_slot"
+        printf 'version=%s\n' "$WANT_VER"
+        printf 'sha256=%s\n' "$WANT_SHA"
+        printf 'allow_downgrade=%d\n' "$ALLOW_DOWNGRADE"
+        printf 'healthy_sec=0\n'
+        printf 'clean_cycles=0\n'
+    } >/aufnahme/vdr/boot-probe.state.tmp
+    sync
+    mv -f /aufnahme/vdr/boot-probe.state.tmp /aufnahme/vdr/boot-probe.state
+    sync
+fi
+
+echo "OK: Version $WANT_VER in freien Platz $free_slot ($target_file) installiert und per ADV --once vorgemerkt (DEFAULT=$cur_default bleibt Rueckfall)."
+
+if [ "$NO_REBOOT" != "1" ]; then
+    if [ -x /usr/bin/vdr-shutdown ]; then
+        exec env AVG_SHUTDOWN_ACTION=reboot /usr/bin/vdr-shutdown 0 0 0 "" 1
+    fi
+    sync
+    reboot -f
+fi

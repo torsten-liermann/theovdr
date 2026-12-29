@@ -1,0 +1,13 @@
+# Bewahrt die konfigurierte Client-Priorität (z. B. HTTPPriority = -10) auch bei
+# cStreamdevLiveStreamer::ChannelChange(), statt still auf LIVEPRIORITY (0) zu springen.
+--- a/server/livestreamer.c
++++ b/server/livestreamer.c
+@@ -718,7 +718,7 @@
+ 			}
+ 		}
+ 
+-		if ((m_Device = cDevice::GetDevice(Channel, LIVEPRIORITY, false))) {
++		if ((m_Device = cDevice::GetDevice(Channel, m_Priority, false))) {
+ 			if (m_Device->SwitchChannel(Channel, false)) {
+ 				Attach();
+ 			} else {

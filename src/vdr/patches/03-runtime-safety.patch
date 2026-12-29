@@ -1,0 +1,554 @@
+diff -ruN a/eit.c b/eit.c
+--- a/eit.c	2026-12-22 09:21:55.627462758 +0100
++++ b/eit.c	2026-12-27 01:54:11.209221662 +0100
+@@ -29,7 +29,13 @@
+ //   event id for tables 0x4E and 0x5X.
+ 
+ #include "eit.h"
++#include <fcntl.h>
++#include <linux/rtc.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <sys/ioctl.h>
+ #include <sys/time.h>
++#include <unistd.h>
+ #include "epg.h"
+ #include "i18n.h"
+ #include "libsi/section.h"
+@@ -456,6 +462,47 @@
+ cMutex cTDT::mutex;
+ time_t cTDT::lastAdj = 0;
+ 
++static void SyncHardwareClock(time_t TargetTime)
++{
++  const char *rtcPath = access("/dev/rtc0", F_OK) == 0 ? "/dev/rtc0" : "/dev/rtc";
++  int fd = open(rtcPath, O_RDWR | O_CLOEXEC);
++  if (fd < 0)
++     return;
++  struct rtc_time rtm = {};
++  bool needSet = true;
++  if (ioctl(fd, RTC_RD_TIME, &rtm) == 0) {
++     struct tm cur = {};
++     cur.tm_sec  = rtm.tm_sec;
++     cur.tm_min  = rtm.tm_min;
++     cur.tm_hour = rtm.tm_hour;
++     cur.tm_mday = rtm.tm_mday;
++     cur.tm_mon  = rtm.tm_mon;
++     cur.tm_year = rtm.tm_year;
++     time_t rtcSec = timegm(&cur);
++     if (rtcSec > 0 && llabs((long long)(TargetTime - rtcSec)) <= MAX_TIME_DIFF)
++        needSet = false;
++     }
++  if (needSet) {
++     struct tm utc = {};
++     if (gmtime_r(&TargetTime, &utc)) {
++        struct rtc_time ntm = {};
++        ntm.tm_sec  = utc.tm_sec;
++        ntm.tm_min  = utc.tm_min;
++        ntm.tm_hour = utc.tm_hour;
++        ntm.tm_mday = utc.tm_mday;
++        ntm.tm_mon  = utc.tm_mon;
++        ntm.tm_year = utc.tm_year;
++        ntm.tm_wday = utc.tm_wday;
++        ntm.tm_yday = utc.tm_yday;
++        if (ioctl(fd, RTC_SET_TIME, &ntm) == 0)
++           isyslog("hardware clock synchronized to %s (%jd)", *TimeToString(TargetTime), intmax_t(TargetTime));
++        else
++           esyslog("ERROR while setting hardware clock: %m");
++        }
++     }
++  close(fd);
++}
++
+ cTDT::cTDT(const u_char *Data)
+ :SI::TDT(Data, false)
+ {
+@@ -465,6 +512,7 @@
+   time_t loctim = time(NULL);
+ 
+   int diff = dvbtim - loctim;
++  bool timeOk = (dvbtim >= 1704067200);
+   if (abs(diff) > MAX_TIME_DIFF) {
+      mutex.Lock();
+      if (abs(diff) > MAX_ADJ_DIFF) {
+@@ -472,8 +520,10 @@
+         ts.tv_sec = dvbtim;
+         if (clock_settime(CLOCK_REALTIME, &ts) == 0)
+            isyslog("system time changed from %s (%jd) to %s (%jd)", *TimeToString(loctim), intmax_t(loctim), *TimeToString(dvbtim), intmax_t(dvbtim));
+-        else
++        else {
+            esyslog("ERROR while setting system time: %m");
++           timeOk = false;
++           }
+         }
+      else if (time(NULL) - lastAdj > ADJ_DELTA) {
+         lastAdj = time(NULL);
+@@ -482,9 +532,29 @@
+         delta.tv_usec = 0;
+         if (adjtime(&delta, NULL) == 0)
+            isyslog("system time adjustment initiated from %s (%jd) to %s (%jd)", *TimeToString(loctim), intmax_t(loctim), *TimeToString(dvbtim), intmax_t(dvbtim));
+-        else
++        else {
+            esyslog("ERROR while adjusting system time: %m");
++           timeOk = false;
++           }
++        }
++     mutex.Unlock();
++     }
++  if (timeOk) {
++     mutex.Lock();
++     const char *confPath = getenv("VDR_TIME_CONFIRMED_FILE");
++     bool wasConfirmed = confPath && *confPath && access(confPath, F_OK) == 0;
++     if (confPath && *confPath && !wasConfirmed) {
++        cString tmpPath = cString::sprintf("%s.tmp", confPath);
++        int fd = open(*tmpPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
++        if (fd >= 0) {
++           cString line = cString::sprintf("dvb-tdt %jd\n", intmax_t(dvbtim));
++           ssize_t w = write(fd, *line, strlen(*line));
++           if (close(fd) == 0 && w == (ssize_t)strlen(*line))
++              rename(*tmpPath, confPath);
++           }
+         }
++     if (!wasConfirmed || abs(diff) > MAX_TIME_DIFF)
++        SyncHardwareClock(dvbtim);
+      mutex.Unlock();
+      }
+ }
+diff -ruN a/interface.c b/interface.c
+--- a/interface.c	2026-12-22 09:21:55.627462758 +0100
++++ b/interface.c	2026-12-27 01:54:11.209221662 +0100
+@@ -9,14 +9,39 @@
+ 
+ #include "interface.h"
+ #include <ctype.h>
++#include <fcntl.h>
+ #include <stdlib.h>
++#include <time.h>
+ #ifdef SDNOTIFY
+ #include <systemd/sd-daemon.h>
+ #endif
+ #include <unistd.h>
+ #include "i18n.h"
++#include "menu.h"
+ #include "status.h"
+ 
++void VdrWriteMainHeartbeat(bool Force)
++{
++  const char *Path = getenv("VDR_MAIN_HEARTBEAT");
++  if (!Path || !*Path)
++     return;
++  struct timespec ts;
++  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
++     return;
++  static long LastBeat = -1;
++  if (!Force && LastBeat == (long)ts.tv_sec)
++     return;
++  LastBeat = (long)ts.tv_sec;
++  cString Tmp = cString::sprintf("%s.tmp", Path);
++  int fd = open(*Tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
++  if (fd >= 0) {
++     cString Line = cString::sprintf("%ld %d\n", (long)ts.tv_sec, cRecordControls::Active() ? 1 : 0);
++     ssize_t w = write(fd, *Line, strlen(*Line));
++     if (close(fd) == 0 && w == (ssize_t)strlen(*Line))
++        rename(*Tmp, Path);
++     }
++}
++
+ cInterface *Interface = NULL;
+ 
+ cInterface::cInterface(void)
+@@ -44,10 +69,11 @@
+      Seconds = Setup.OSDMessageTime;
+   Skins.Flush();
+   eKeys Key = kNone;
+-  time_t timeout = time(NULL) + Seconds;
++  cTimeMs Timeout((Seconds > 0 ? Seconds : 0) * 1000);
+   for (;;) {
++      VdrWriteMainHeartbeat(false);
+       Key = GetKey();
+-      if (ISRAWKEY(Key) || time(NULL) > timeout || interrupted)
++      if (ISRAWKEY(Key) || Timeout.TimedOut() || interrupted)
+          break;
+       }
+   if (KeepChar && ISRAWKEY(Key) || Key == k_Plugin)
+@@ -86,6 +112,7 @@
+            DisplayMenu->Flush();
+            for (eKeys k = NewKey; k == NewKey; ) {
+                char *NewCode = NULL;
++               VdrWriteMainHeartbeat(false);
+                eKeys Key = cRemote::Get(100, &NewCode);
+                switch (Key) {
+                  case kUp:   if (NewKey > kUp) {
+@@ -102,6 +129,7 @@
+                              DisplayMenu->SetItem("", 8, false, false);
+                              DisplayMenu->Flush();
+                              for (;;) {
++                                 VdrWriteMainHeartbeat(false);
+                                  Key = cRemote::Get(100);
+                                  if (Key == kUp) {
+                                     DisplayMenu->Clear();
+diff -ruN a/interface.h b/interface.h
+--- a/interface.h	2026-12-22 09:21:55.627462758 +0100
++++ b/interface.h	2026-12-27 01:54:11.209221662 +0100
+@@ -28,6 +28,8 @@
+   void LearnKeys(void);
+   };
+ 
++void VdrWriteMainHeartbeat(bool Force = false);
++
+ extern cInterface *Interface;
+ 
+ #endif //__INTERFACE_H
+diff -ruN a/recorder.c b/recorder.c
+--- a/recorder.c	2026-12-22 09:21:55.647462719 +0100
++++ b/recorder.c	2026-12-27 01:54:11.209221662 +0100
+@@ -8,8 +8,36 @@
+  */
+ 
+ #include "recorder.h"
++#include <fcntl.h>
++#include <stdlib.h>
++#include <time.h>
++#include <unistd.h>
+ #include "shutdown.h"
+ 
++static void WriteRecordHeartbeat(void)
++{
++  const char *Path = getenv("VDR_REC_HEARTBEAT");
++  if (!Path || !*Path)
++     return;
++  struct timespec ts;
++  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
++     return;
++  static cMutex Mutex;
++  static long LastBeat = -1;
++  cMutexLock Lock(&Mutex);
++  if (LastBeat == (long)ts.tv_sec)
++     return;
++  LastBeat = (long)ts.tv_sec;
++  cString Tmp = cString::sprintf("%s.tmp", Path);
++  int fd = open(*Tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
++  if (fd >= 0) {
++     cString Line = cString::sprintf("%ld\n", (long)ts.tv_sec);
++     ssize_t w = write(fd, *Line, strlen(*Line));
++     if (close(fd) == 0 && w == (ssize_t)strlen(*Line))
++        rename(*Tmp, Path);
++     }
++}
++
+ #define RECORDERBUFSIZE  (MEGABYTE(20) / TS_SIZE * TS_SIZE) // multiple of TS_SIZE
+ 
+ // The maximum time we wait before assuming that a recorded video data stream
+@@ -308,6 +336,8 @@
+                        LOG_ERROR_STR(fileName->Name());
+                        break;
+                        }
++                    if (Count > 0)
++                       WriteRecordHeartbeat();
+                     if (NumIframesSeen >= 2) // avoids extra log entry when resuming a recording
+                        HandleErrors();
+                     fileSize += Count;
+diff -ruN a/recording.c b/recording.c
+--- a/recording.c	2026-12-22 09:21:55.647462719 +0100
++++ b/recording.c	2026-12-27 01:54:11.213221658 +0100
+@@ -25,6 +25,7 @@
+ #include "interface.h"
+ #include "menu.h"
+ #include "ringbuffer.h"
++#include "shutdown.h"
+ #include "skins.h"
+ #include "svdrp.h"
+ #include "tools.h"
+@@ -1771,8 +1772,16 @@
+      lastUpdate = time(NULL); // make sure we don't trigger ourselves
+ }
+ 
++static cMutex recordingsUpdateMutex;
++static bool recordingsRescanPending = false;
++
+ bool cRecordings::NeedsUpdate(void)
+ {
++  {
++    cMutexLock Lock(&recordingsUpdateMutex);
++    if (recordingsRescanPending && !(videoDirectoryScannerThread && videoDirectoryScannerThread->Active()))
++       return true;
++  }
+   time_t lastModified = LastModifiedTime(UpdateFileName());
+   if (lastModified > time(NULL))
+      return false; // somebody's clock isn't running correctly
+@@ -1781,14 +1790,39 @@
+ 
+ void cRecordings::Update(bool Wait)
+ {
++  recordingsUpdateMutex.Lock();
+   if (!videoDirectoryScannerThread)
+      videoDirectoryScannerThread = new cVideoDirectoryScannerThread(&recordings, &deletedRecordings);
+-  lastUpdate = time(NULL); // doing this first to make sure we don't miss anything
+-  videoDirectoryScannerThread->Start();
+-  if (Wait) {
+-     while (videoDirectoryScannerThread->Active())
+-           cCondWait::SleepMs(100);
+-     }
++  if (!Wait) {
++     if (videoDirectoryScannerThread->Active()) {
++        recordingsRescanPending = true;
++        recordingsUpdateMutex.Unlock();
++        return;
++        }
++     recordingsRescanPending = false;
++     lastUpdate = time(NULL); // doing this first to make sure we don't miss anything
++     videoDirectoryScannerThread->Start();
++     recordingsUpdateMutex.Unlock();
++     return;
++     }
++  recordingsUpdateMutex.Unlock();
++  for (;;) {
++      while (videoDirectoryScannerThread->Active() && !ShutdownHandler.DoExit())
++            cCondWait::SleepMs(100);
++      if (ShutdownHandler.DoExit())
++         return;
++      recordingsUpdateMutex.Lock();
++      if (!videoDirectoryScannerThread->Active()) {
++         recordingsRescanPending = false;
++         lastUpdate = time(NULL);
++         videoDirectoryScannerThread->Start();
++         recordingsUpdateMutex.Unlock();
++         break;
++         }
++      recordingsUpdateMutex.Unlock();
++      }
++  while (videoDirectoryScannerThread->Active() && !ShutdownHandler.DoExit())
++        cCondWait::SleepMs(100);
+ }
+ 
+ const cRecording *cRecordings::GetById(int Id) const
+diff -ruN a/skins.c b/skins.c
+--- a/skins.c	2026-12-22 09:21:55.651462711 +0100
++++ b/skins.c	2026-12-27 01:54:11.209221662 +0100
+@@ -312,6 +312,7 @@
+   cStatus::MsgOsdStatusMessage(Type, s);
+   eKeys k = kNone;
+   if (Type != mtStatus) {
++     VdrWriteMainHeartbeat(false);
+      k = Interface->Wait(Seconds);
+      if (displayMessage) {
+         delete displayMessage;
+diff -ruN a/svdrp.c b/svdrp.c
+--- a/svdrp.c	2026-12-22 09:21:55.655462703 +0100
++++ b/svdrp.c	2026-12-27 01:54:11.213221658 +0100
+@@ -2615,6 +2615,11 @@
+ 
+ void cSVDRPServer::CmdUPDR(const char *Option)
+ {
++  if (Option && strcasecmp(Option, "WAIT") == 0) {
++     cRecordings::Update(true);
++     Reply(250, "Re-read of recordings directory finished");
++     return;
++     }
+   LOCK_RECORDINGS_WRITE;
+   Recordings->Update(false);
+   Reply(250, "Re-read of recordings directory triggered");
+diff -ruN a/thread.c b/thread.c
+--- a/thread.c	2026-12-22 09:21:55.659462695 +0100
++++ b/thread.c	2026-12-27 01:54:11.213221658 +0100
+@@ -54,13 +54,34 @@
+   return false;
+ }
+ 
++static bool GetMonoAbsTime(struct timespec *Abstime, int MillisecondsFromNow)
++{
++  struct timespec now;
++  if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
++     MillisecondsFromNow = max(MillisecondsFromNow, 3);
++     now.tv_sec  += MillisecondsFromNow / 1000;
++     now.tv_nsec += (MillisecondsFromNow % 1000) * 1000000L;
++     if (now.tv_nsec >= 1000000000L) {
++        now.tv_sec++;
++        now.tv_nsec -= 1000000000L;
++        }
++     *Abstime = now;
++     return true;
++     }
++  return GetAbsTime(Abstime, MillisecondsFromNow);
++}
++
+ // --- cCondWait -------------------------------------------------------------
+ 
+ cCondWait::cCondWait(void)
+ {
+   signaled = false;
+   pthread_mutex_init(&mutex, NULL);
+-  pthread_cond_init(&cond, NULL);
++  pthread_condattr_t attr;
++  pthread_condattr_init(&attr);
++  pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
++  pthread_cond_init(&cond, &attr);
++  pthread_condattr_destroy(&attr);
+ }
+ 
+ cCondWait::~cCondWait()
+@@ -82,7 +103,7 @@
+   if (!signaled) {
+      if (TimeoutMs) {
+         struct timespec abstime;
+-        if (GetAbsTime(&abstime, TimeoutMs)) {
++        if (GetMonoAbsTime(&abstime, TimeoutMs)) {
+            while (!signaled) {
+                  if (pthread_cond_timedwait(&cond, &mutex, &abstime) == ETIMEDOUT)
+                     break;
+@@ -110,7 +131,11 @@
+ 
+ cCondVar::cCondVar(void)
+ {
+-  pthread_cond_init(&cond, 0);
++  pthread_condattr_t attr;
++  pthread_condattr_init(&attr);
++  pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
++  pthread_cond_init(&cond, &attr);
++  pthread_condattr_destroy(&attr);
+ }
+ 
+ cCondVar::~cCondVar()
+@@ -138,7 +163,7 @@
+ 
+   if (Mutex.locked) {
+      struct timespec abstime;
+-     if (GetAbsTime(&abstime, TimeoutMs)) {
++     if (GetMonoAbsTime(&abstime, TimeoutMs)) {
+         int locked = Mutex.locked;
+         Mutex.locked = 0; // have to clear the locked count here, as pthread_cond_timedwait
+                           // does an implicit unlock of the mutex.
+diff -ruN a/timers.c b/timers.c
+--- a/timers.c	2026-12-22 09:21:55.659462695 +0100
++++ b/timers.c	2026-12-27 01:54:11.213221658 +0100
+@@ -9,6 +9,8 @@
+ 
+ #include "timers.h"
+ #include <ctype.h>
++#include <stdlib.h>
++#include <unistd.h>
+ #include "device.h"
+ #include "i18n.h"
+ #include "libsi/si.h"
+@@ -1241,8 +1243,16 @@
+   return NULL;
+ }
+ 
++static bool IsTimeConfirmed(void)
++{
++  const char *p = getenv("VDR_TIME_CONFIRMED_FILE");
++  return !p || !*p || access(p, F_OK) == 0;
++}
++
+ const cTimer *cTimers::GetMatch(time_t t) const
+ {
++  if (!IsTimeConfirmed())
++     return NULL;
+   static int LastPending = -1;
+   const cTimer *t0 = NULL;
+   LOCK_SCHEDULES_READ;
+@@ -1392,6 +1402,8 @@
+ 
+ bool cTimers::DeleteExpired(bool Force)
+ {
++  if (!IsTimeConfirmed())
++     return false;
+   if (!Force && time(NULL) - lastDeleteExpired < DELETE_EXPIRED_TIMEOUT)
+      return false;
+   bool TimersModified = false;
+diff -ruN a/vdr.c b/vdr.c
+--- a/vdr.c	2026-12-27 01:54:11.157221716 +0100
++++ b/vdr.c	2026-12-27 01:54:11.217221654 +0100
+@@ -25,6 +25,7 @@
+  * $Id: vdr.c 5.33 2026/10/20 19:19:24 kls Exp $
+  */
+ 
++#include <fcntl.h>
+ #include <getopt.h>
+ #include <grp.h>
+ #include <langinfo.h>
+@@ -33,6 +34,7 @@
+ #include <pwd.h>
+ #include <signal.h>
+ #include <stdlib.h>
++#include <sys/file.h>
+ #include <sys/capability.h>
+ #include <sys/prctl.h>
+ #ifdef SDNOTIFY
+@@ -763,6 +765,27 @@
+      dsyslog("running as daemon (tid=%d)", cThread::ThreadId());
+   cThread::SetMainThreadId();
+ 
++  // Process-bound single-instance lock (O_CLOEXEC prevents leaking to vdr-shutdown/vdr-reccmd):
++  const char *LockPath = getenv("VDR_LOCK_FILE");
++  if (LockPath && *LockPath) {
++     int LockFd = open(LockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0644);
++     if (LockFd < 0 || flock(LockFd, LOCK_EX | LOCK_NB) != 0) {
++        esyslog("vdr: Sperrdatei %s bereits belegt - kein Doppelstart", LockPath);
++        fprintf(stderr, "vdr: Sperrdatei %s bereits belegt\n", LockPath);
++        if (LockFd >= 0)
++           close(LockFd);
++        return 2;
++        }
++     if (ftruncate(LockFd, 0) == 0) {
++        cString PidBuf = cString::sprintf("%ld\n", (long)getpid());
++        ssize_t w = write(LockFd, *PidBuf, strlen(*PidBuf));
++        (void)w;
++        }
++     const char *RcPath = getenv("VDR_RC_FILE");
++     if (RcPath && *RcPath)
++        unlink(RcPath);
++     }
++
+   // Set the system character table:
+ 
+   char *CodeSet = NULL;
+@@ -1002,6 +1025,7 @@
+      dsyslog("setting watchdog timer to %d seconds", WatchdogTimeout);
+      alarm(WatchdogTimeout); // Initial watchdog timer start
+      }
++  VdrWriteMainHeartbeat(true);
+ 
+ #ifdef SDNOTIFY
+   if (sd_watchdog_enabled(0, NULL) > 0) {
+@@ -1079,6 +1103,7 @@
+               dsyslog("max. latency time %d seconds", MaxLatencyTime);
+               }
+            }
++        VdrWriteMainHeartbeat(false);
+ #ifdef SDNOTIFY
+         // Ping systemd watchdog when half the timeout is elapsed:
+         if (SdWatchdogTimeout && (Now - SdWatchdog) * 2 > SdWatchdogTimeout) {
+@@ -1193,9 +1218,11 @@
+                 LastTimerChannel = Timer->Channel()->Number();
+              TimersModified = true;
+              }
+-          // Make sure timers "see" their channel early enough:
++          // Make sure timers "see" their channel early enough (only after time confirmed):
+           static time_t LastTimerCheck = 0;
+-          if (Now - LastTimerCheck > TIMERCHECKDELTA) { // don't do this too often
++          const char *TimeConf = getenv("VDR_TIME_CONFIRMED_FILE");
++          bool TimeOk = !TimeConf || !*TimeConf || access(TimeConf, F_OK) == 0;
++          if (TimeOk && Now - LastTimerCheck > TIMERCHECKDELTA) { // don't do this too often
+              for (cTimer *Timer = Timers->First(); Timer; Timer = Timers->Next(Timer)) {
+                  if (Timer->Remote() || Timer->IsPatternTimer())
+                     continue;
+@@ -1734,5 +1761,17 @@
+   else
+      sd_notify(0, "STOPPING=1\nSTATUS=Exiting");
+ #endif
+-  return ShutdownHandler.GetExitCode();
++  int ExitCode = ShutdownHandler.GetExitCode();
++  const char *RcPath = getenv("VDR_RC_FILE");
++  if (RcPath && *RcPath) {
++     cString Tmp = cString::sprintf("%s.tmp", RcPath);
++     int fd = open(*Tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
++     if (fd >= 0) {
++        cString Line = cString::sprintf("%ld %d\n", (long)getpid(), ExitCode);
++        ssize_t w = write(fd, *Line, strlen(*Line));
++        if (close(fd) == 0 && w == (ssize_t)strlen(*Line))
++           rename(*Tmp, RcPath);
++        }
++     }
++  return ExitCode;
+ }

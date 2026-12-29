@@ -1,0 +1,381 @@
+diff -ruN '--exclude=*.o' '--exclude=*.so*' '--exclude=.dependencies' p2/HdFbTrueColorOsd.c p3/HdFbTrueColorOsd.c
+--- p2/HdFbTrueColorOsd.c	2022-06-06 07:58:30.000000000 +0200
++++ p3/HdFbTrueColorOsd.c	2026-12-26 20:02:25.343712956 +0100
+@@ -37,6 +37,7 @@
+ 
+ #include "font_helper.h"
+ #include "logging.h"
++#include "hdshm_fb.h"
+ 
+ #define DrawTextWithBitmap 1    // use VDR internal Bitmap/DrawText rendering
+ 
+@@ -132,41 +133,23 @@
+         //HdCommChannel::hda->plane[2].alpha = 255;
+         //HdCommChannel::hda->plane[2].changed++;                
+ 
+-        int lines = dirtyArea_.y1 - dirtyArea_.y0;
+-        int pixels = dirtyArea_.x1 - dirtyArea_.x0;
+-        int rest = pixels%4;
+-        if (lines < 0 || pixels < 0) {
++        int x0 = dirtyArea_.x0 < 0 ? 0 : dirtyArea_.x0;
++        int y0 = dirtyArea_.y0 < 0 ? 0 : dirtyArea_.y0;
++        int x1 = dirtyArea_.x1 > (int)osd->width ? (int)osd->width : dirtyArea_.x1;
++        int y1 = dirtyArea_.y1 > (int)osd->height ? (int)osd->height : dirtyArea_.y1;
++        int lines = y1 - y0;
++        int pixels = x1 - x0;
++        if (lines <= 0 || pixels <= 0) {
+             DEBUG_RB_OSD_FL("called but nothing dirty to flush\n");
+             return;
+-        };
+-        DEBUG_RB_OSD_FL("called and flush dirty area x0=%d y0=%d x1=%d y1=%d w=%d h=%d\n", dirtyArea_.x0, dirtyArea_.y0, dirtyArea_.x1, dirtyArea_.y1, pixels, lines);
+-        //printf(">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>FlushOSD %d %d/%d-%d/%d w %d h %d\n", HdCommChannel::hda->osd_hidden, dirtyArea_.x0, dirtyArea_.y0, dirtyArea_.x1, dirtyArea_.y1, pixels, lines);
+-        if (pixels>0)
+-            pixels+=4-rest;
+-        if(pixels+dirtyArea_.x0 > (int)osd->width)
+-            pixels = osd->width - dirtyArea_.x0;
+-        int i, ii;
+-        //printf("dirty: %i %i %i %i lines: %i pixels: %i\n", dirtyArea_.x0, dirtyArea_.y0, dirtyArea_.x1, dirtyArea_.y1, lines, pixels);
+-        if(pixels > 0)
+-            for(ii = 0; ii < lines; ii++) {
+-                if(ii&1)
+-                    i = lines/2-ii/2;
+-                else
+-                    i = lines/2+ii/2;
+-#ifdef DECYPHER_BUG
+-                memcpy(osd->data + (i+dirtyArea_.y0)*osd->width*osd->bpp + dirtyArea_.x0*osd->bpp, osd->buffer + (i+dirtyArea_.y0)*osd->width*osd->bpp + dirtyArea_.x0*osd->bpp, pixels*osd->bpp);
+-#else
+-                int j;
+-                uint32_t *dst = ((uint32_t*)osd->data + (i+dirtyArea_.y0)*osd->width + dirtyArea_.x0);
+-                uint32_t *src = ((uint32_t*)osd->buffer + (i+dirtyArea_.y0)*osd->width + dirtyArea_.x0);
+-                for(j=0; j<pixels; j++)
+-#if 1
+-                  if(dst >= (uint32_t*)osd->data && dst < (uint32_t*)(osd->data+osd->height*osd->width*osd->bpp) &&
+-                    src >= (uint32_t*)osd->buffer  && src  < (uint32_t*)(osd->buffer+osd->height*osd->width*osd->bpp))
+-#endif
+-                    *(dst+j) = *(src+j);
+-#endif
+-            }
++        }
++        for (int i = 0; i < lines; i++) {
++            volatile uint32_t *dst = (volatile uint32_t *)osd->data + (size_t)(y0 + i) * osd->width + x0;
++            const uint32_t *src = (const uint32_t *)osd->buffer + (size_t)(y0 + i) * osd->width + x0;
++            for (int j = 0; j < pixels; j++)
++                dst[j] = src[j];
++        }
++        __sync_synchronize();
+         // reset dirty area to "nothing"
+         dirtyArea_.x0 = osd->width-1;
+         dirtyArea_.y0 = osd->height-1;
+@@ -189,7 +172,11 @@
+         if(osd && osd->buffer && osd->data) {
+ 	        DEBUG_RB_OSD("clear buffer width=%d height=%d bpp=%d\n", osd->width, osd->height, osd->bpp);
+             memset(osd->buffer, 0x00, osd->width*osd->height*osd->bpp);
+-            memset(osd->data, 0x00, osd->width*osd->height*osd->bpp);
++            volatile uint32_t *dst = (volatile uint32_t *)osd->data;
++            size_t total = (size_t)osd->width * osd->height;
++            for (size_t k = 0; k < total; k++)
++                dst[k] = 0;
++            __sync_synchronize();
+         }
+     }
+ 
+@@ -245,7 +232,9 @@
+     :   cOsd(left, top),
+ #endif
+         /*osdChannel_(Hd::HdCommChannel::Instance().bsc_osd),*/
+-        dirty_(false)
++        dirty_(false),
++        inSetAreas_(false),
++        usesPixmaps_(false)
+     {
+ 	    DEBUG_RB_OSD("called with left=%d top=%d\n", left, top);
+         int ret = 0;
+@@ -260,7 +249,8 @@
+         numBitmaps = 0;
+ 
+ #ifdef DrawTextWithBitmap
+-        cacheBitmap = new cBitmap(720, 576, 8, 0, 0);
++        if (!cacheBitmap)
++            cacheBitmap = new cBitmap(720, 576, 8, 0, 0);
+ #endif
+ 
+         //std::cout << "OSD: " << osd << std::endl;
+@@ -287,12 +277,49 @@
+ 
+     int HdFbTrueColorOsd::new_osd() {
+ 	    DEBUG_RB_OSD("called with defined fbdev=%s\n", fbdev);
+-        osd = (osd_t*)malloc(sizeof(osd_t));
++        osd = (osd_t*)calloc(1, sizeof(osd_t));
+ 
+         if(!osd) {
+             esyslog_rb("couldn't malloc required amount of OSD memory: 0x%lx\n", sizeof(osd_t));
+             return 1;
+         }
++        osd->fd = -1;
++
++        /* Direct PCI BAR1 framebuffer (no kernel hde_fb driver required). */
++        size_t map_len = 0;
++        void *direct_fb = hdshm_map_fb(&map_len);
++        if (direct_fb) {
++            osd->bpp = EHD_FB_BPP;
++            osd->width = EHD_FB_WIDTH;
++            osd->height = EHD_FB_HEIGHT;
++            osd->data = (unsigned char *)direct_fb;
++            osd->map_len = map_len;
++            osd->buffer = (unsigned char *)calloc(1, osd->bpp * osd->width * osd->height);
++            if (!osd->buffer) {
++                hdshm_unmap_fb(direct_fb, map_len);
++                free(osd);
++                osd = NULL;
++                return 1;
++            }
++            if (!mySavedRegion)
++                mySavedRegion = (unsigned char *)calloc(1, osd->bpp * osd->width * osd->height);
++            if (HdCommChannel::hda) {
++                HdCommChannel::hda->plane[2].w = (int)osd->width;
++                HdCommChannel::hda->plane[2].h = (int)osd->height;
++                HdCommChannel::hda->plane[2].x = 0;
++                HdCommChannel::hda->plane[2].y = 0;
++                HdCommChannel::hda->plane[2].ws = 0;
++                HdCommChannel::hda->plane[2].hs = 0;
++                HdCommChannel::hda->plane[2].mode = 0x41;
++                HdCommChannel::hda->plane[2].alpha = 255;
++                HdCommChannel::hda->plane[2].enable = 1;
++                HdCommChannel::hda->plane[2].osd_scale = HD_VM_SCALE_FB_FIT;
++                HdCommChannel::hda->plane[2].changed++;
++            }
++            isyslog_rb("TrueColor-OSD direkt ueber BAR1+0x3600000 (%ux%ux%u)\n",
++                       osd->width, osd->height, osd->bpp * 8);
++            return 0;
++        }
+ 
+         osd->fd = open(fbdev, O_RDWR|O_NDELAY);
+         if(osd->fd==-1) {
+@@ -411,15 +438,16 @@
+     /** Mark the rectangle between (x0, y0) and (x1, y1) as an area that has changed */
+     void HdFbTrueColorOsd::UpdateDirty(int x0, int y0, int x1, int y1) {
+         DEBUG_RB_OSD_UD("called with x0=%d y0=%d x1=%d y1=%d osd->width=%d osd->heigth=%d\n", x0, y0, x1, y1, osd->width, osd->height);
+-        if(x0 >= (int)osd->width)  x0 = osd->width-1;
+-        if(x1 >= (int)osd->width)  x1 = osd->width-1;
+-        if(y0 >= (int)osd->height) y0 = osd->height-1;
+-        if(y1 >= (int)osd->height) y1 = osd->height-1;
+-
+-        if (dirtyArea_.x0 > x0)  dirtyArea_.x0 = x0;
+-        if (dirtyArea_.y0 > y0)  dirtyArea_.y0 = y0-1; //TB: -1 is needed, 'cause else the top line of the progress bar is missing in the replay display
+-        if (dirtyArea_.x1 < x1)  dirtyArea_.x1 = x1;
+-        if (dirtyArea_.y1 < y1)  dirtyArea_.y1 = y1;
++        if (x0 < 0) x0 = 0;
++        if (y0 < 0) y0 = 0;
++        if (x1 > (int)osd->width)  x1 = (int)osd->width;
++        if (y1 > (int)osd->height) y1 = (int)osd->height;
++        if (x0 >= x1 || y0 >= y1) return;
++
++        if (dirtyArea_.x0 > x0) dirtyArea_.x0 = x0;
++        if (dirtyArea_.y0 > y0) dirtyArea_.y0 = y0;
++        if (dirtyArea_.x1 < x1) dirtyArea_.x1 = x1;
++        if (dirtyArea_.y1 < y1) dirtyArea_.y1 = y1;
+     }
+ 
+     /** Mark the rectangle between (x0, y0) and (x1, y1) as an area that has changed */
+@@ -789,7 +817,8 @@
+     //--------------------------------------------------------------------------------------------------------------
+ 
+     cPixmap *HdFbTrueColorOsd::CreatePixmap(int Layer, const cRect &ViewPort, const cRect &DrawPort) {
+-        //DEBUG_RB_OSD_PM("called with Layer=%d\n", Layer);
++        if (!inSetAreas_ && Layer >= 0)
++            usesPixmaps_ = true;
+         dirty_ = true;
+         return cOsd::CreatePixmap(Layer, ViewPort, DrawPort);
+     };
+@@ -797,63 +826,27 @@
+     //--------------------------------------------------------------------------------------------------------------
+ 
+     void HdFbTrueColorOsd::DrawPixmap(int X, int Y, const uint8_t *pmData, int W, int H, const int s) {
+-        DEBUG_RB_OSD_PM("called with X=%4d Y=%4d W=%4d H=%4d\n", X, Y, W, H);
+-        if (W < 0 || H < 0) {
+-            DEBUG_RB_OSD_PM("Pixmap H/W out-of-range W=%d H=%d (< 0) => skip\n", W, H);
++        (void)s;
++        if (!pmData || W <= 0 || H <= 0)
+             return;
+-        };
+ 
+-        if (X < 0) {
+-            DEBUG_RB_OSD_PM("Pixmap X out-of-range X=%d < 0 => shift right\n", X);
+-            X = 0;
+-        };
+-
+-        if (Y < 0) {
+-            DEBUG_RB_OSD_PM("Pixmap Y out-of-range Y=%d < 0 => shift down\n", Y);
+-            Y = 0;
+-        };
+-
+-        if (X + W > (int) osd->width) {
+-            DEBUG_RB_OSD_PM("Pixmap X+W out-of-range X+W=%d > osd-width=%d => crop right\n", X+W, osd->width);
+-        };
+-
+-        if (Y + H > (int) osd->height) {
+-            DEBUG_RB_OSD_PM("Pixmap Y+H out-of-range Y+H=%d > osd->height=%d => crop bottom\n", Y+H, osd->height);
+-        };
+-
+-        const uint8_t *pmm_pixel;
+-        static tColor pmm_pixel_color;
+-        static int line, row, x, y;
+-        static uint32_t *osd_pixel;
+-
+-        x = X;
+-        y = Y;
+-
+-        for (line = 0 ; line < H; line++) {
+-            if (y >= (int) osd->height) {
+-                // bottom of OSD reached
+-                break;
+-            };
+-            osd_pixel = (uint32_t*)(osd->buffer + (osd->width * y + x) * osd->bpp); // OSD TODO catch bpp < 32
+-            pmm_pixel = pmData + line * W * sizeof(tColor); // Pixmap Memory
++        int sx = 0, sy = 0;
++        int dx = X, dy = Y;
++        int cw = W, ch = H;
++        if (dx < 0) { sx = -dx; cw -= sx; dx = 0; }
++        if (dy < 0) { sy = -dy; ch -= sy; dy = 0; }
++        if (dx + cw > (int)osd->width)  cw = (int)osd->width - dx;
++        if (dy + ch > (int)osd->height) ch = (int)osd->height - dy;
++        if (cw <= 0 || ch <= 0)
++            return;
+ 
+-            for(row = 0; row < W; row++) {
+-                pmm_pixel_color = *(uint32_t *)pmm_pixel;
+-                pmm_pixel += sizeof(tColor);
+-                if (x + row >= (int) osd->width) {
+-                    // right side of OSD reached
+-                    continue;
+-                };
+-                if (pmm_pixel_color & 0x00FFFFFF && pmm_pixel_color != 0x01ffffff) {
+-                    *osd_pixel = AlphaBlend(pmm_pixel_color, *osd_pixel);
+-                } else {
+-                    *osd_pixel = AlphaBlend(*osd_pixel, pmm_pixel_color);
+-                };
+-                osd_pixel++;
+-            };
+-            y++;
++        /* RenderPixmaps() already composited all layers; write directly to avoid ghosting. */
++        for (int line = 0; line < ch; line++) {
++            uint32_t *dst = (uint32_t *)osd->buffer + (size_t)(dy + line) * osd->width + dx;
++            const uint32_t *src = (const uint32_t *)pmData + (size_t)(sy + line) * W + sx;
++            memcpy(dst, src, (size_t)cw * sizeof(uint32_t));
+         }
+-        UpdateDirty(X, Y, X + W - 1, Y + H - 1);
++        UpdateDirty(dx, dy, dx + cw, dy + ch);
+     }
+ 
+     //--------------------------------------------------------------------------------------------------------------
+@@ -1296,7 +1289,7 @@
+         cacheBitmap->SetSize(width, height);
+ 
+         if(colorBg != clrTransparent) // not transparent
+-            DrawRectangle(Left()+x, Top()+y, width, height, colorBg); // clear the background
++            DrawRectangle(x, y, x + width - 1, y + height - 1, colorBg); // clear the background
+ 
+         DEBUG_RB_OSD_DT("draw text into bitmap: colorFg=%08x colorBg=%08x w=%i h=%i '%s'\n", colorFg, colorBg, width, height, s_in);
+         cacheBitmap->DrawText(0, 0, s_in, colorFg, colorBg, font, width, height, alignment);
+@@ -1530,47 +1523,27 @@
+         flush_current = get_now_time();
+         flush_delta = flush_current - flush_last;
+ 
+-        if (! dirty_) {
+-            if (flush_delta > flush_delta_max) {
+-                // auto-dirty
+-                DEBUG_RB_OSD_FL("called with dirty_=%d but delta > %lu => auto-dirty\n", dirty_, flush_delta);
+-                dirty_ = true;
+-            }
+-        } else {
+-            DEBUG_RB_OSD_FL("called with dirty_=%d\n", dirty_);
+-        };
+-
+-        if (dirty_)
+-        {
+-            static int flushCount = 1;
+-            int pmCount = 0;
+-
+-            flush_last = flush_current; // remember
+-
+-            //DrawBitmap32(/*old_x, old_y*/ 0,0 /*bitmaps[0]->X0(), bitmaps[0]->Y0()*/, *bitmaps[0], old_colorFg, old_colorBg, false, false);
+-
++        if (usesPixmaps_) {
+             LOCK_PIXMAPS;
+             while (cPixmapMemory *pm = dynamic_cast<cPixmapMemory *>(RenderPixmaps())) {
+                 int w = pm->ViewPort().Width();
+                 int h = pm->ViewPort().Height();
+                 int d = w * sizeof(tColor);
+-                /*
+-                DEBUG_RB_OSD_PM(" call DrawPixmap X=%d Y=%d W=%d H=%d s=%d (drawPort X=%d Y=%d W=%d H=%d)\n"
+-                    , Left() + pm->ViewPort().X(), Top() + pm->ViewPort().Y(), w, h
+-                    , h * d
+-                    , pm->DrawPort().X(), pm->DrawPort().Y(), pm->DrawPort().Width(), pm->DrawPort().Height()
+-                );
+-                */
+                 DrawPixmap(Left() + pm->ViewPort().X(), Top() + pm->ViewPort().Y(), pm->Data(), w, h, h * d);
+                 DestroyPixmap(pm);
+-                pmCount++;
++                dirty_ = true;
+             }
+-            DEBUG_RB_OSD_FL("called DrawPixmap pmCount=%d\n", pmCount);
+-
+-            hdcmd_osd_flush const bco = {HDCMD_OSD_FLUSH, flushCount};
++        } else if (!dirty_ && flush_delta > flush_delta_max) {
++            dirty_ = true;
++        }
+ 
+-            SendOsdCmd(bco);
++        if (dirty_)
++        {
++            static int flushCount = 1;
++            flush_last = flush_current;
+             FlushOsd(osd);
++            hdcmd_osd_flush const bco = {HDCMD_OSD_FLUSH, flushCount++};
++            SendOsdCmd(bco);
+             dirty_ = false;
+ 
+ #if 0
+@@ -1593,11 +1566,7 @@
+ 
+     /* override */ cBitmap *HdFbTrueColorOsd::GetBitmap(int area)
+     {
+-#if 1
+-        return bitmaps[area];
+-#endif
+-        esyslog_rb("not supported\n");
+-        return NULL;
++        return cOsd::GetBitmap(area);
+     }
+     
+     //--------------------------------------------------------------------------------------------------------------
+@@ -1821,7 +1790,9 @@
+     {
+         DEBUG_RB_OSD_AR("called (and forward to cOsd) with numAreas=%i\n", numAreas);
+         DEBUG_DISPLAY_Areas()
++        inSetAreas_ = true;
+         eOsdError ret = cOsd::SetAreas(areas, numAreas);
++        inSetAreas_ = false;
+ 
+ #if 0
+         eOsdError ret = CanHandleAreas(areas, numAreas);
+diff -ruN '--exclude=*.o' '--exclude=*.so*' '--exclude=.dependencies' p2/HdFbTrueColorOsd.h p3/HdFbTrueColorOsd.h
+--- p2/HdFbTrueColorOsd.h	2022-06-06 07:58:30.000000000 +0200
++++ p3/HdFbTrueColorOsd.h	2026-12-26 20:02:25.343712956 +0100
+@@ -49,6 +49,7 @@
+     unsigned int width;
+     unsigned int height;
+     unsigned char * data; // fb mmaped
++    size_t map_len;
+     unsigned char * buffer;
+     int xine_osd;
+     int vdr_osd;
+@@ -174,6 +175,8 @@
+         hd_channel_t *osdChannel_;
+ 
+         bool dirty_;
++        bool inSetAreas_;
++        bool usesPixmaps_;
+ 
+         static void ClearFontCache();
+ 

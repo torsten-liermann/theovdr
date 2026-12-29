@@ -1,0 +1,655 @@
+--- a/ReelBoxDevice.c	2026-12-27 04:13:51.888793436 +0100
++++ b/ReelBoxDevice.c	2026-12-27 04:13:51.920793384 +0100
+@@ -40,7 +40,9 @@
+ #include <alsa/asoundlib.h>
+ #endif
+ #include <algorithm>
++#include <atomic>
+ #include <iostream>
++#include <stdlib.h>
+ #include <time.h>
+ #include <vector>
+ //#include <a52dec/a52.h>
+@@ -73,6 +75,78 @@
+ 
+     ReelBoxDevice *ReelBoxDevice::instance_;
+ 
++    static std::atomic<bool> g_switchLogEnabled(true);
++
++    static int64_t rb_mono_ms()
++    {
++        struct timespec t;
++        clock_gettime(CLOCK_MONOTONIC, &t);
++        return 1000LL * t.tv_sec + t.tv_nsec / 1000000;
++    }
++
++    static bool rb_parse_video_pes(const uchar *pkt, int &esOffOut, int64_t &ptsOut, bool &hasPtsOut)
++    {
++        hasPtsOut = false;
++        ptsOut = -1;
++        esOffOut = 0;
++        if (!pkt || pkt[0] != TS_SYNC_BYTE || !TsPayloadStart(pkt) || !TsHasPayload(pkt))
++            return false;
++        int off = TsPayloadOffset(pkt);
++        if (off >= TS_SIZE) return false;
++        const uchar *pay = pkt + off;
++        int plen = TS_SIZE - off;
++        if (plen < 9 || pay[0] != 0 || pay[1] != 0 || pay[2] != 1 || pay[3] < 0xE0 || pay[3] > 0xEF)
++            return false;
++        int hlen = 9 + pay[8];
++        if (hlen > plen) return false;
++        if ((pay[7] & 0x80) && hlen >= 14) {
++            const uchar *b = pay + 9;
++            ptsOut = ((int64_t)((b[0] >> 1) & 0x07) << 30)
++                   | ((int64_t)(((b[1] << 8) | b[2]) >> 1) << 15)
++                   | ((int64_t)(((b[3] << 8) | b[4]) >> 1));
++            hasPtsOut = true;
++        }
++        esOffOut = off + hlen;
++        return true;
++    }
++
++    static int64_t rb_pts_abs_diff(int64_t a, int64_t b)
++    {
++        int64_t d = (a - b) & 0x1FFFFFFFFLL;
++        if (d >= 0x100000000LL) d -= 0x200000000LL;
++        return d < 0 ? -d : d;
++    }
++
++    static void rb_scan_h264_sps(const uchar *data, int len, uint32_t &shift,
++                                 bool &sawSps, bool &sawSlice)
++    {
++        for (int i = 0; i < len; ++i) {
++            uint32_t prev3 = shift & 0x00FFFFFFU;
++            shift = (shift << 8) | (uint32_t)data[i];
++            if (prev3 == 0x000001U && (data[i] & 0x80) == 0) {
++                int nt = data[i] & 0x1F;
++                if (nt == 7 && (data[i] & 0x60) != 0)
++                    sawSps = true;
++                else if (nt == 1 || nt == 5)
++                    sawSlice = true;
++            }
++        }
++    }
++
++    class SwitchStatusObserver : public cStatus
++    {
++    public:
++        explicit SwitchStatusObserver(ReelBoxDevice *dev) : dev_(dev) {}
++    protected:
++        virtual void ChannelSwitch(const cDevice *Device, int ChannelNumber, bool LiveView) override
++        {
++            if (dev_ && LiveView && Device == cDevice::PrimaryDevice())
++                dev_->OnChannelSwitchEvent(ChannelNumber, LiveView);
++        }
++    private:
++        ReelBoxDevice *dev_;
++    };
++
+     uint32_t Delta = 0;
+     uint32_t ptsValues[150];
+     int numPtsValues=0;
+@@ -86,6 +160,11 @@
+         liveRunning_(false), liveStop_(false), liveNeedClear_(false), liveFlushNow_(false),
+         liveHead_(0), liveTail_(0), liveCount_(0), liveGen_(0), liveVpid_(0), liveApid_(0),
+         savedReplayIndex_(-1), savedReplayValid_(false),
++        waitForH264Sps_(true), spsWaitStartMs_(0), spsScShift_(0xFFFFFFFFU),
++        pesSawSlice_(false), lastVideoPts_(-1),
++        traceActive_(false), traceChannelNum_(0),
++        traceT0Ms_(0), traceTunerMs_(0), tracePatPmtMs_(0), traceFirstTsMs_(0),
++        traceSpsMs_(0), tracePlayerMs_(0), traceDropPkts_(0), switchObserver_(NULL),
+         digitalAudio_(false), pipActive_(false), audioChannel_(0),
+ #if VDRVERSNUM < 10716
+         audioPlayback_(0), videoPlayback_(0),
+@@ -173,6 +252,11 @@
+         if (useHDExtension_)
+             StartLiveThread();
+ 
++        if (const char *envSw = getenv("EHD_SWITCH_LOG"))
++            if (envSw[0]) g_switchLogEnabled.store(atoi(envSw) != 0, std::memory_order_release);
++        switchObserver_ = new SwitchStatusObserver(this);
++        HdCommChannel::RegisterVideoSyncResetCallback(&ReelBoxDevice::OnCardSyncReset);
++
+ #if VDRVERSNUM >= 10716
+         bkgPicPlayer_.Start();
+ #endif
+@@ -183,6 +267,9 @@
+     ReelBoxDevice::~ReelBoxDevice()
+     {
+         dsyslog_rb("called\n");
++        HdCommChannel::RegisterVideoSyncResetCallback(NULL);
++        delete switchObserver_;
++        switchObserver_ = NULL;
+         StopLiveThread();
+         instance_ = 0;
+ 
+@@ -506,8 +593,129 @@
+         ++tsStageGen_;
+     }
+ 
++    void ReelBoxDevice::SetSwitchLogEnabled(bool enabled)
++    {
++        g_switchLogEnabled.store(enabled, std::memory_order_release);
++    }
++
++    bool ReelBoxDevice::IsSwitchLogEnabled()
++    {
++        return g_switchLogEnabled.load(std::memory_order_acquire);
++    }
++
++    void ReelBoxDevice::ZeroCardPictureSize()
++    {
++        if (!useHDExtension_ || !HdCommChannel::IsCardHealthy())
++            return;
++        HdCommChannel::ShmTryReadGuard guard;
++        if (guard.Locked() && HdCommChannel::hda) {
++            HdCommChannel::hda->player_status[0].w = 0;
++            HdCommChannel::hda->player_status[0].h = 0;
++            __sync_synchronize();
++        }
++    }
++
++    void ReelBoxDevice::BeginSwitchTraceLocked(int chNum, const char *chName, int64_t nowMs)
++    {
++        traceActive_ = true;
++        traceChannelNum_ = chNum;
++        traceChannelName_ = (chName && chName[0]) ? chName : "";
++        traceT0Ms_ = nowMs;
++        traceTunerMs_ = tracePatPmtMs_ = traceFirstTsMs_ = traceSpsMs_ = tracePlayerMs_ = 0;
++        traceDropPkts_ = 0;
++    }
++
++    void ReelBoxDevice::OnChannelSwitchEvent(int channelNumber, bool liveView)
++    {
++        if (!liveView) return;
++        int64_t now = rb_mono_ms();
++        if (channelNumber == 0) {
++            ZeroCardPictureSize();
++            cMutexLock lock(&tsSyncMutex_);
++            BeginSwitchTraceLocked(0, "", now);
++        } else {
++            std::string name;
++            {
++                LOCK_CHANNELS_READ;
++                if (const cChannel *ch = Channels->GetByNumber(channelNumber))
++                    name = ch->Name() ? ch->Name() : "";
++            }
++            cMutexLock lock(&tsSyncMutex_);
++            if (!traceActive_)
++                BeginSwitchTraceLocked(channelNumber, name.c_str(), now);
++            traceChannelNum_ = channelNumber;
++            traceChannelName_ = name;
++            if (traceTunerMs_ == 0)
++                traceTunerMs_ = now;
++        }
++    }
++
++    void ReelBoxDevice::CheckSwitchProgressLocked(int64_t nowMs)
++    {
++        if (!traceActive_ || traceSpsMs_ == 0 || !useHDExtension_)
++            return;
++        bool picReady = false;
++        if (HdCommChannel::IsCardHealthy()) {
++            HdCommChannel::ShmTryReadGuard guard;
++            if (guard.Locked() && HdCommChannel::hda &&
++                HdCommChannel::hda->player_status[0].w > 0 &&
++                HdCommChannel::hda->player_status[0].h > 0)
++                picReady = true;
++        }
++        if (!picReady) return;
++
++        int64_t t1 = traceTunerMs_ ? traceTunerMs_ : traceT0Ms_;
++        int64_t t2 = tracePatPmtMs_ ? tracePatPmtMs_ : t1;
++        int64_t t3 = traceFirstTsMs_ ? traceFirstTsMs_ : t2;
++        int64_t t4 = traceSpsMs_;
++        int64_t t5 = tracePlayerMs_ ? tracePlayerMs_ : t4;
++        int64_t patPmt = (t2 > t1) ? (t2 - t1) : 0;
++        int64_t tuner = ((t1 > traceT0Ms_) ? (t1 - traceT0Ms_) : 0) +
++                        ((t3 > std::max(t1, t2)) ? (t3 - std::max(t1, t2)) : 0);
++        int64_t sps = (t4 > std::max(t2, t3)) ? (t4 - std::max(t2, t3)) : 0;
++        int64_t player = (t5 > t4) ? (t5 - t4) : 0;
++        int64_t bild = (nowMs > t5) ? (nowMs - t5) : 0;
++        int64_t total = (nowMs > traceT0Ms_) ? (nowMs - traceT0Ms_) : 0;
++
++        if (g_switchLogEnabled.load(std::memory_order_acquire)) {
++            char line[256];
++            snprintf(line, sizeof(line),
++                     "Umschaltzeit Kanal %d (%s): gesamt=%lldms tuner=%lldms pat_pmt=%lldms sps=%lldms player=%lldms bild=%lldms (verworfen=%upkt)",
++                     traceChannelNum_, traceChannelName_.empty() ? "Wiedergabe" : traceChannelName_.c_str(),
++                     (long long)total, (long long)tuner, (long long)patPmt,
++                     (long long)sps, (long long)player, (long long)bild, traceDropPkts_);
++            isyslog_rb("%s\n", line);
++            fprintf(stderr, "reelbox: %s\n", line);
++            fflush(stderr);
++        }
++        traceActive_ = false;
++    }
++
++    void ReelBoxDevice::OnCardSyncReset()
++    {
++        if (ReelBoxDevice *dev = instance_) {
++            dev->ResetVideoSync();
++            if (dev->videoPlayer_)
++                dev->videoPlayer_->Clear();
++        }
++    }
++
++    void ReelBoxDevice::ResetVideoSync()
++    {
++        cMutexLock lock(&tsSyncMutex_);
++        tsStageBuf_.clear();
++        ++tsStageGen_;
++        waitForH264Sps_ = true;
++        spsWaitStartMs_ = 0;
++        spsScShift_ = 0xFFFFFFFFU;
++        pesSawSlice_ = false;
++        pesHeadPkts_.clear();
++        lastVideoPts_ = -1;
++    }
++
+     void ReelBoxDevice::OnLiveOverflow()
+     {
++        ResetVideoSync();
+     }
+ 
+     void ReelBoxDevice::StartLiveThread()
+@@ -761,6 +969,9 @@
+                 savedReplayValid_ = false;
+             }
+         }
++        cMutexLock lock(&tsSyncMutex_);
++        if (traceActive_)
++            CheckSwitchProgressLocked(rb_mono_ms());
+     }
+ 
+     void ReelBoxDevice::Clear()
+@@ -770,7 +981,7 @@
+         try
+         {
+             cDevice::Clear();
+-            ClearReplayStage();
++            ResetVideoSync();
+             ClearLiveQueue(false);
+             Reel::HdCommChannel::SetAspect(-1, false);
+             if (audioPlayerHd_) audioPlayerHd_->Clear();
+@@ -919,7 +1130,11 @@
+         try
+         {
+             cDevice::Play();
++            /* Re-arm H.264 SPS filter when returning from fast-forward/rewind, NOT after Pause! */
++            bool fromTrick = !normalPlay;
+             normalPlay = true;
++            if (fromTrick)
++                ResetVideoSync();
+ 
+             if (audioPlayerHd_)
+             {
+@@ -1107,6 +1322,25 @@
+ //}
+ #endif
+ 
++int ReelBoxDevice::PlayTs(const uchar *Data, int Length, bool VideoOnly)
++       {
++               if (Data && Length >= TS_SIZE && Data[0] == TS_SYNC_BYTE && TsHasPayload(Data)) {
++                       int pid = TsPid(Data);
++                       if (PatPmtParser()->IsPmtPid(pid)) {
++                               cMutexLock lock(&tsSyncMutex_);
++                               if (traceActive_ && tracePatPmtMs_ == 0)
++                                       tracePatPmtMs_ = rb_mono_ms();
++                       }
++               }
++               int res = cDevice::PlayTs(Data, Length, VideoOnly);
++               if (Data && Length >= TS_SIZE) {
++                       cMutexLock lock(&tsSyncMutex_);
++                       if (traceActive_ && tracePatPmtMs_ == 0 && PatPmtParser()->Vpid() > 0)
++                               tracePatPmtMs_ = rb_mono_ms();
++               }
++               return res;
++       }
++
+ int ReelBoxDevice::PlayTsVideo(const uchar *Data, int length)
+        {
+                CHECK_CONCURRENCY;
+@@ -1114,29 +1348,155 @@
+                if (!Data || length < TS_SIZE) return length;
+ 
+                bool isReplay = useHDExtension_ && Replaying() && !Transferring();
++               bool isH264 = (PatPmtParser()->Vtype() == 0x1B);
++
+                for (int pos = 0; pos + TS_SIZE <= length; pos += TS_SIZE)
+                {
+                        const uchar *pkt = Data + pos;
+                        if (!TsHasPayload(pkt))
+                                continue;
+ 
++                       if (isReplay && !HdCommChannel::chStream1.HasRoom(65536, 6))
++                               return pos;
++
+                        int pid = TsPid(pkt);
+                        int apid = 0;
++                       int64_t now = rb_mono_ms();
++                       bool drop = false;
++                       bool flushNow = false;
++                       bool needPlayerClear = false;
++                       std::vector<uchar> unlockPrefix;
++
+                        {
+                                cMutexLock lock(&tsSyncMutex_);
+                                if (pid != playVideoPid_) {
+                                        playVideoPid_ = pid;
+                                        tsStageBuf_.clear();
+                                        ++tsStageGen_;
++                                       waitForH264Sps_ = isH264;
++                                       spsWaitStartMs_ = 0;
++                                       spsScShift_ = 0xFFFFFFFFU;
++                                       pesSawSlice_ = false;
++                                       pesHeadPkts_.clear();
++                                       lastVideoPts_ = -1;
+                                }
+                                apid = playAudioPid_;
++                               if (traceActive_ && traceFirstTsMs_ == 0)
++                                       traceFirstTsMs_ = now;
++
++                               if (!isH264) {
++                                       /* MPEG-2 and non-H.264 always pass immediately. */
++                                       waitForH264Sps_ = false;
++                                       if (traceActive_ && traceSpsMs_ == 0)
++                                               traceSpsMs_ = now;
++                               } else {
++                                       bool pusi = TsPayloadStart(pkt);
++                                       int esOff = 0;
++                                       int64_t pts = -1;
++                                       bool hasPts = false;
++                                       bool validPes = pusi && rb_parse_video_pes(pkt, esOff, pts, hasPts);
++
++                                       /* Re-arm ONLY on stream PTS jump > 1 s (NOT on CC errors, NOT on Pause). */
++                                       if (!waitForH264Sps_ && normalPlay && validPes && hasPts) {
++                                               if (lastVideoPts_ >= 0 && rb_pts_abs_diff(pts, lastVideoPts_) > 90000) {
++                                                       dsyslog_rb("PlayTsVideo: Zeitsprung >1s im H.264-Strom -> warte auf SPS\n");
++                                                       tsStageBuf_.clear();
++                                                       ++tsStageGen_;
++                                                       waitForH264Sps_ = true;
++                                                       spsWaitStartMs_ = 0;
++                                                       spsScShift_ = 0xFFFFFFFFU;
++                                                       pesSawSlice_ = false;
++                                                       pesHeadPkts_.clear();
++                                                       lastVideoPts_ = -1;
++                                                       needPlayerClear = true;
++                                               } else {
++                                                       lastVideoPts_ = pts;
++                                               }
++                                       }
++
++                                       if (waitForH264Sps_) {
++                                               if (spsWaitStartMs_ == 0)
++                                                       spsWaitStartMs_ = now;
++
++                                               if (now - spsWaitStartMs_ >= 3000) {
++                                                       isyslog_rb("PlayTsVideo: kein H.264-SPS nach %lld ms, lasse Videodaten durch\n",
++                                                                  (long long)(now - spsWaitStartMs_));
++                                                       waitForH264Sps_ = false;
++                                                       unlockPrefix.swap(pesHeadPkts_);
++                                                       pesSawSlice_ = false;
++                                                       if (validPes && hasPts) lastVideoPts_ = pts;
++                                                       if (traceActive_ && traceSpsMs_ == 0) traceSpsMs_ = now;
++                                                       flushNow = true;
++                                               } else if (pusi) {
++                                                       pesHeadPkts_.clear();
++                                                       spsScShift_ = 0xFFFFFFFFU;
++                                                       pesSawSlice_ = false;
++                                                       if (validPes) {
++                                                               bool sawSps = false, sawSlice = false;
++                                                               if (esOff < TS_SIZE)
++                                                                       rb_scan_h264_sps(pkt + esOff, TS_SIZE - esOff, spsScShift_, sawSps, sawSlice);
++                                                               if (sawSps) {
++                                                                       waitForH264Sps_ = false;
++                                                                       if (hasPts) lastVideoPts_ = pts;
++                                                                       if (traceActive_ && traceSpsMs_ == 0) traceSpsMs_ = now;
++                                                                       flushNow = true;
++                                                               } else if (sawSlice) {
++                                                                       pesSawSlice_ = true;
++                                                                       traceDropPkts_++;
++                                                                       drop = true;
++                                                               } else {
++                                                                       pesHeadPkts_.insert(pesHeadPkts_.end(), pkt, pkt + TS_SIZE);
++                                                                       drop = true;
++                                                               }
++                                                       } else {
++                                                               traceDropPkts_++;
++                                                               drop = true;
++                                                       }
++                                               } else if (!pesSawSlice_ && !pesHeadPkts_.empty()) {
++                                                       int off = TsPayloadOffset(pkt);
++                                                       bool sawSps = false, sawSlice = false;
++                                                       if (off < TS_SIZE)
++                                                               rb_scan_h264_sps(pkt + off, TS_SIZE - off, spsScShift_, sawSps, sawSlice);
++                                                       if (sawSps) {
++                                                               waitForH264Sps_ = false;
++                                                               unlockPrefix.swap(pesHeadPkts_);
++                                                               if (traceActive_ && traceSpsMs_ == 0) traceSpsMs_ = now;
++                                                               flushNow = true;
++                                                       } else if (sawSlice || pesHeadPkts_.size() >= 4 * TS_SIZE) {
++                                                               traceDropPkts_ += (unsigned)(pesHeadPkts_.size() / TS_SIZE) + 1;
++                                                               pesHeadPkts_.clear();
++                                                               pesSawSlice_ = true;
++                                                               drop = true;
++                                                       } else {
++                                                               pesHeadPkts_.insert(pesHeadPkts_.end(), pkt, pkt + TS_SIZE);
++                                                               drop = true;
++                                                       }
++                                               } else {
++                                                       traceDropPkts_++;
++                                                       drop = true;
++                                               }
++                                       } else if (traceActive_) {
++                                               if (tracePlayerMs_ == 0 && HdCommChannel::chStream1.IsEmpty())
++                                                       tracePlayerMs_ = now;
++                                               CheckSwitchProgressLocked(now);
++                                       }
++                               }
+                        }
+ 
++                       if (needPlayerClear && videoPlayer_)
++                               videoPlayer_->Clear();
++                       if (drop)
++                               continue;
++
+                        if (isReplay) {
+-                               if (!SendOrStageReplayTs(pkt, pid, apid, false))
++                               for (size_t u = 0; u + TS_SIZE <= unlockPrefix.size(); u += TS_SIZE)
++                                       SendOrStageReplayTs(&unlockPrefix[u], pid, apid, false);
++                               if (!SendOrStageReplayTs(pkt, pid, apid, flushNow))
+                                        return pos;
+                        } else if (useHDExtension_) {
+-                               EnqueueLiveTs(pkt, TS_SIZE, pid, apid, false);
++                               if (!unlockPrefix.empty())
++                                       EnqueueLiveTs(&unlockPrefix[0], (int)unlockPrefix.size(), pid, apid, false);
++                               EnqueueLiveTs(pkt, TS_SIZE, pid, apid, flushNow);
+                        }
+                }
+                return length;
+@@ -1779,6 +2139,7 @@
+         {
+             // printf("Trick speed %i\n",speed);
+             normalPlay = false;
++            ResetVideoSync();
+ /*            if (audioPlayerHd_)
+             {
+                 audioPlayerHd_->Freeze();
+@@ -1818,7 +2179,7 @@
+             playVideoPid_ = 0;
+             playAudioPid_ = 0;
+         }
+-        ClearReplayStage();
++        ResetVideoSync();
+         ClearLiveQueue(false);
+         if (audioPlayerHd_)
+         {
+@@ -1870,8 +2231,16 @@
+         videoPlayback_ = 10;
+ #endif
+         normalPlay = true;
+-        ClearReplayStage();
++        ResetVideoSync();
+         ClearLiveQueue(false);
++        ZeroCardPictureSize();
++        {
++            cMutexLock lock(&tsSyncMutex_);
++            if (!traceActive_)
++                BeginSwitchTraceLocked(cDevice::CurrentChannel(),
++                                       (Replaying() && !Transferring()) ? "Wiedergabe" : "",
++                                       rb_mono_ms());
++        }
+ 
+         if (audioPlayerHd_)
+         {
+@@ -1932,8 +2301,9 @@
+                 int curIdx = -1, totIdx = -1;
+                 if (targetIdx < 0 && pc->GetIndex(curIdx, totIdx, false) && curIdx >= 0)
+                     targetIdx = curIdx;
+-                ClearReplayStage();
++                ResetVideoSync();
+                 ClearLiveQueue(false);
++                ZeroCardPictureSize();
+                 if (videoPlayer_) {
+                     videoPlayer_->Clear();
+                     videoPlayer_->Start();
+@@ -1958,8 +2328,9 @@
+                 playVideoPid_ = 0;
+                 playAudioPid_ = 0;
+             }
+-            ClearReplayStage();
++            ResetVideoSync();
+             ClearLiveQueue(false);
++            ZeroCardPictureSize();
+             int chNum = cDevice::CurrentChannel();
+             if (chNum > 0) {
+                 LOCK_CHANNELS_READ;
+--- a/ReelBoxDevice.h	2026-12-27 01:35:30.122830455 +0100
++++ b/ReelBoxDevice.h	2026-12-27 01:38:05.282595657 +0100
+@@ -49,7 +49,9 @@
+ #include <memory>
+ #include <pthread.h>
+ #include <stdint.h>
++#include <string>
+ #include <vector>
++#include <vdr/status.h>
+ 
+ #define BUFFEREDTSPACKETSSIZE          64*TS_SIZE //size of ts buffered packets before sending to eHD
+ #define LIVE_RING_CAPACITY             (2720 * TS_SIZE) // ~512 KiB bounded live-TV queue
+@@ -90,6 +92,10 @@
+         void RecoverAfterCardReload();
+         void PollMainThreadHook();
+ 
++        static void SetSwitchLogEnabled(bool enabled);
++        static bool IsSwitchLogEnabled();
++        void OnChannelSwitchEvent(int channelNumber, bool liveView);
++
+         void FlushAudio();
+ 
+         /* override */ void Freeze();
+@@ -114,6 +120,7 @@
+                                          SampleRate sampleRate, UInt pts);
+ 
+         /* override */ Int PlayVideo(Byte const *data, Int length);
++        /* override */ virtual int PlayTs(const uchar *Data, int Length, bool VideoOnly = false);
+ 	/* override */ virtual int PlayTsVideo(const uchar *Data, int Length);
+ 	/* override */ virtual int PlayTsAudio(const uchar *Data, int Length);
+ 
+@@ -202,9 +209,30 @@
+         int             savedReplayIndex_;
+         bool            savedReplayValid_;
+ 
++        /* Minimal H.264-only SPS start filter (protected by tsSyncMutex_). */
++        bool            waitForH264Sps_;
++        int64_t         spsWaitStartMs_;
++        uint32_t        spsScShift_;
++        bool            pesSawSlice_;
++        std::vector<uchar> pesHeadPkts_;
++        int64_t         lastVideoPts_;
++
++        /* Compact toggleable switch-time log (protected by tsSyncMutex_). */
++        bool            traceActive_;
++        int             traceChannelNum_;
++        std::string     traceChannelName_;
++        int64_t         traceT0Ms_, traceTunerMs_, tracePatPmtMs_, traceFirstTsMs_, traceSpsMs_, tracePlayerMs_;
++        unsigned        traceDropPkts_;
++        cStatus        *switchObserver_;
++
+         ReelBoxDevice(ReelBoxDevice const &); // Forbid copy construction.
+         ReelBoxDevice &operator=(ReelBoxDevice const &); // Forbid copy assignment.
+ 
++        static void OnCardSyncReset();
++        void ResetVideoSync();
++        void BeginSwitchTraceLocked(int chNum, const char *chName, int64_t nowMs);
++        void CheckSwitchProgressLocked(int64_t nowMs);
++        void ZeroCardPictureSize();
+         static void *LiveSenderEntry(void *arg);
+         void LiveSenderLoop();
+         void StartLiveThread();
+--- a/reelbox.c	2026-12-27 01:34:13.622946366 +0100
++++ b/reelbox.c	2026-12-27 01:38:05.350595554 +0100
+@@ -238,7 +238,8 @@
+         return "  --nofb         Do not use the framebuffer-based OSD-implementation.\n"
+                "  --fbdev <dev>  Use <dev> as the framebuffer device (/dev/fb0)\n"
+                "  --debugmask <int|hexint>  Enable debugmask\n"
+-               "  --truecolor <int> Override TrueColor OSD settings\n";
++               "  --truecolor <int> Override TrueColor OSD settings\n"
++               "  --switch-log <0|1> Enable/disable channel switch timing log\n";
+     }
+ 
+     bool Plugin::ProcessArgs(int argc, char *argv[]) NO_THROW
+@@ -267,6 +268,10 @@
+                 m_truecolor = atoi(argv[n+1]);
+ 			    dsyslog("reelbox::%s: enforce TrueColor OSD to: %s", __FUNCTION__, (m_truecolor > 0) ? "ENABLED" : "DISABLED");
+             }
++            else if(strcmp(argv[n], "--switch-log")==0 && n + 1 < argc) {
++                ReelBoxDevice::SetSwitchLogEnabled(atoi(argv[n+1]) != 0);
++                n++;
++            }
+         }
+         return true;
+     }
+@@ -486,6 +491,7 @@
+         else if (!strcasecmp(Name, "DelayStereo"))  RBSetup.delay_stereo = atoi(Value);
+ 
+         else if (!strcasecmp(Name, "AudioMix"))  RBSetup.audiomix = atoi(Value);
++        else if (!strcasecmp(Name, "SwitchLog")) ReelBoxDevice::SetSwitchLogEnabled(atoi(Value) != 0);
+         else
+            res = false;
+ 
+@@ -539,9 +545,9 @@
+                     }
+                 }
+             }
+-            return cString::sprintf("state=%s stalls=%u recoveries=%u stage=%s hdc=%d hdp=%d pts=%d stc=%d stream_rw=%d/%d reset_id=%u reset_done=%u reset_rc=%d",
++            return cString::sprintf("state=%s stalls=%u recoveries=%u stage=%s hdc=%d hdp=%d pts=%d stc=%d stream_rw=%d/%d reset_id=%u reset_done=%u reset_rc=%d switchlog=%d",
+                                     stName, stalls, recs, stage, hdc, hdp, pts, stc, rp, wp,
+-                                    rReq, rDone, rRc);
++                                    rReq, rDone, rRc, ReelBoxDevice::IsSwitchLogEnabled() ? 1 : 0);
+         }
+         if (strcasecmp(Command, "RESET") == 0)
+         {
+@@ -557,6 +563,22 @@
+             unsigned id = HdCommChannel::RequestManualReset(st);
+             return cString::sprintf("reset queued id=%u stage=%s", id, st);
+         }
++        if (strcasecmp(Command, "SWITCHLOG") == 0)
++        {
++            if (Option && *Option) {
++                const char *opt = Option;
++                while (*opt == ' ' || *opt == '\t') opt++;
++                if (strcasecmp(opt, "on") == 0 || strcmp(opt, "1") == 0)
++                    ReelBoxDevice::SetSwitchLogEnabled(true);
++                else if (strcasecmp(opt, "off") == 0 || strcmp(opt, "0") == 0)
++                    ReelBoxDevice::SetSwitchLogEnabled(false);
++                else if (strcasecmp(opt, "status") != 0) {
++                    ReplyCode = 501;
++                    return cString("usage: SWITCHLOG [on|off|status]");
++                }
++            }
++            return cString::sprintf("switchlog=%s", ReelBoxDevice::IsSwitchLogEnabled() ? "on" : "off");
++        }
+         return NULL;
+     }
+ }

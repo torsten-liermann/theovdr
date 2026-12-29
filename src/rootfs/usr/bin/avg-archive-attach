@@ -1,0 +1,511 @@
+#!/bin/sh
+# Direkte Archivanbindung beim Start (avg-archive-attach).
+#
+# Normalfall:
+#   Eigene gepaarte Platte erkannt, ext4 laut dumpe2fs -h sauber oder mit Journal
+#   nachspielbar (kein Fehlerkennzeichen) -> sofort rw einhaengen, Kennung pruefen,
+#   ro-Bind-Mounts /run/archiv-378-ro/{video,plan} anlegen, avg-migrate-std ausfuehren.
+#   KEIN e2fsck, KEINE Kopie nach /run/vdr/cfg!
+#
+# Sonderfall (Regel R1):
+#   Fehlerkennzeichen gesetzt, Einhaengen gescheitert, Kennung unklar oder Abgleich
+#   fehlgeschlagen -> Bind-Mounts & /aufnahme aushaengen, Partition 2 wieder ro,
+#   begrenzte Grundeinstellungen in /run/vdr/cfg (ohne epg.data/timers.conf),
+#   Fernsehen startet im RAM + OSD-Meldung. Bei Dateisystemproblem auf der eigenen
+#   Platte wird /run/archive.needs_bg_fsck=1 fuer avg-archive-repair gesetzt.
+set -u
+
+VM=0
+sys_vendor=""
+if [ -r /sys/class/dmi/id/sys_vendor ]; then
+    sys_vendor=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)
+fi
+case "$sys_vendor" in
+    QEMU|AVG2LAB) VM=1 ;;
+esac
+
+write_run() {
+    dst="$1"
+    val="$2"
+    if ! printf '%s\n' "$val" >"${dst}.tmp.$$" || ! mv -f "${dst}.tmp.$$" "$dst"; then
+        rm -f "${dst}.tmp.$$" 2>/dev/null || :
+        printf 'FEHLER: Schreiben nach %s fehlgeschlagen\n' "$dst" >/dev/console 2>/dev/null || :
+        return 1
+    fi
+    return 0
+}
+
+stamp() {
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+    msg="[$up] avg-archive-attach: $*"
+    printf '%s\n' "$msg"
+    if [ "$VM" = "1" ] && [ -c /dev/ttyS0 ]; then
+        printf '%s\r\n' "$msg" >/dev/ttyS0 2>/dev/null || :
+    fi
+    printf '%s\n' "$msg" >>/run/log/boot.log 2>/dev/null || :
+    logger -t avg-archive-attach "$*" 2>/dev/null || :
+}
+
+mount_ram_video_tmpfs() {
+    if ! grep -q ' /run/vdr/video ' /proc/mounts; then
+        mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null || echo 1048576)
+        vid_mb=$((mem_kb / 4096))
+        [ "$vid_mb" -lt 64 ] && vid_mb=64
+        [ "$vid_mb" -gt 256 ] && vid_mb=256
+        mount -t tmpfs -o "size=${vid_mb}m,mode=0755" tmpfs /run/vdr/video || return 1
+    fi
+    return 0
+}
+
+# Kopiert AUSSCHLIESSLICH die zuletzt gesicherten Grundeinstellungen in streng begrenzter
+# Groesse (channels.conf <= 2 MiB, setup.conf <= 256 KiB; NIE epg.data, NIE timers.conf!)
+# aus einem bereits ro eingehaengten /aufnahme nach /run/vdr/cfg.
+copy_bounded_ram_settings_from_mounted() {
+    mkdir -p /run/vdr/cfg || return 1
+    if [ -f /aufnahme/vdr/channels.conf ] && [ ! -L /aufnahme/vdr/channels.conf ]; then
+        ch_sz=$(stat -c %s /aufnahme/vdr/channels.conf 2>/dev/null || echo 99999999)
+        if [ "$ch_sz" -gt 0 ] && [ "$ch_sz" -le 2097152 ]; then
+            cp -f /aufnahme/vdr/channels.conf /run/vdr/cfg/channels.conf.tmp && \
+                mv -f /run/vdr/cfg/channels.conf.tmp /run/vdr/cfg/channels.conf || rm -f /run/vdr/cfg/channels.conf.tmp
+        fi
+    fi
+    if [ -f /aufnahme/vdr/setup.conf ] && [ ! -L /aufnahme/vdr/setup.conf ]; then
+        st_sz=$(stat -c %s /aufnahme/vdr/setup.conf 2>/dev/null || echo 99999999)
+        if [ "$st_sz" -gt 0 ] && [ "$st_sz" -le 262144 ]; then
+            cp -f /aufnahme/vdr/setup.conf /run/vdr/cfg/setup.conf.tmp && \
+                mv -f /run/vdr/cfg/setup.conf.tmp /run/vdr/cfg/setup.conf || rm -f /run/vdr/cfg/setup.conf.tmp
+        fi
+    fi
+}
+
+prepare_ram_cfg() {
+    # Falls /run/vdr/cfg noch keine channels.conf hat und die eigene gepaarte Partition
+    # nicht eingehaengt ist, lesen wir nur im Lesemodus (ro,noload) die begrenzten Grundeinstellungen.
+    if [ ! -s /run/vdr/cfg/channels.conf ] && [ "${BOOT_PAIR_OK:-0}" = "1" ] && [ "${VERIFIED_OWN:-0}" = "1" ] && \
+       [ -n "${ARCH_DEV:-}" ] && [ -b "$ARCH_DEV" ] && ! grep -q ' /aufnahme ' /proc/mounts; then
+        if mount -t ext4 -o ro,noload,nosuid,nodev,noexec "$ARCH_DEV" /aufnahme 2>/dev/null; then
+            copy_bounded_ram_settings_from_mounted
+            if [ ! -s /run/vdr/cfg/channels.conf ]; then
+                timeout -k 2 5 /usr/bin/avg-migrate-std --ram-fallback --src /aufnahme --cfg /run/vdr/cfg --video /run/vdr/video --defaults /etc/vdr --ipv4-out /run/ipv4.profile >/run/log/migrate-ram.log 2>&1 || :
+            fi
+            umount /aufnahme 2>/dev/null || :
+        fi
+    fi
+    mount_ram_video_tmpfs || :
+    /usr/bin/avg-migrate-std --ram-fallback --src /run/empty --cfg /run/vdr/cfg --video /run/vdr/video --defaults /etc/vdr --ipv4-out /run/ipv4.profile >/run/log/migrate-ram.log 2>&1 || :
+    # Falls avg-migrate-std selbst ausgefallen ist, Pflichtdateien inkl. Unterordner direkt aus /etc/vdr absichern
+    mkdir -p /run/vdr/cfg/themes /run/vdr/cfg/plugins/epgsearch /run/vdr/cfg/plugins/streamdev-server || :
+    for rel in \
+        commands.conf keymacros.conf remote.conf sources.conf svdrphosts.conf \
+        plugins/epgsearch/epgsearchmenu.conf \
+        plugins/streamdev-server/streamdevhosts.conf
+    do
+        if [ -f "/etc/vdr/$rel" ] && [ ! -e "/run/vdr/cfg/$rel" ]; then
+            cp -f "/etc/vdr/$rel" "/run/vdr/cfg/$rel" 2>/dev/null || :
+        fi
+    done
+    for f in /etc/vdr/themes/*; do
+        [ -f "$f" ] || continue
+        bn=${f##*/}
+        [ -e "/run/vdr/cfg/themes/$bn" ] || cp -f "$f" "/run/vdr/cfg/themes/$bn" 2>/dev/null || :
+    done
+    if [ ! -s /run/vdr/cfg/channels.conf ] && [ -s /etc/vdr/channels.conf.default ]; then
+        cp -f /etc/vdr/channels.conf.default /run/vdr/cfg/channels.conf 2>/dev/null || :
+    fi
+}
+
+unmount_all_archive() {
+    if grep -q ' /run/archiv-378-ro/plan ' /proc/mounts; then
+        if ! umount /run/archiv-378-ro/plan; then
+            stamp "WARNUNG: umount /run/archiv-378-ro/plan fehlgeschlagen"
+        fi
+    fi
+    if grep -q ' /run/archiv-378-ro/video ' /proc/mounts; then
+        if ! umount /run/archiv-378-ro/video; then
+            stamp "WARNUNG: umount /run/archiv-378-ro/video fehlgeschlagen"
+        fi
+    fi
+    if grep -q ' /aufnahme ' /proc/mounts; then
+        if ! umount /aufnahme; then
+            stamp "WARNUNG: umount /aufnahme fehlgeschlagen – versuche remount,ro"
+            if ! mount -o remount,ro /aufnahme; then
+                stamp "FEHLER: remount,ro /aufnahme fehlgeschlagen"
+            fi
+        fi
+    fi
+    if [ -n "${ARCH_DEV:-}" ] && [ -b "$ARCH_DEV" ]; then
+        if ! blockdev --setro "$ARCH_DEV"; then
+            stamp "FEHLER: blockdev --setro $ARCH_DEV fehlgeschlagen"
+        fi
+    fi
+}
+
+enter_r1() {
+    reason="$1"
+    notice="$2"
+    want_bg_fsck="${3:-0}"
+    unmount_all_archive
+    prepare_ram_cfg
+    write_run /run/migrate.ok "0"
+    write_run /run/storage.mode "ram-fallback"
+    write_run /run/storage.reason "$reason"
+    write_run /run/storage.notice "$notice"
+    write_run /run/vdr.cfg_dir "/run/vdr/cfg"
+    write_run /run/vdr.video_dir "/run/vdr/video"
+    write_run /run/archive.needs_bg_fsck "$want_bg_fsck"
+    stamp "SONDERFALL R1 ($reason, bg_fsck=$want_bg_fsck): $notice"
+    exit 1
+}
+
+ARCH_DEV=""
+ARCH_DISK=""
+ARCH_UUID=""
+BOOT_DISK=""
+BOOT_PAIR_ID=""
+BOOT_ARCH_UUID=""
+BOOT_PAIR_OK="0"
+VERIFIED_OWN="0"
+
+[ -r /run/archive.cand_dev ] && ARCH_DEV=$(cat /run/archive.cand_dev)
+[ -r /run/archive.cand_disk ] && ARCH_DISK=$(cat /run/archive.cand_disk)
+[ -r /run/archive.cand_uuid ] && ARCH_UUID=$(cat /run/archive.cand_uuid)
+[ -r /run/boot.disk ] && BOOT_DISK=$(cat /run/boot.disk)
+[ -r /run/boot.pair_id ] && BOOT_PAIR_ID=$(cat /run/boot.pair_id)
+[ -r /run/boot.arch_uuid ] && BOOT_ARCH_UUID=$(cat /run/boot.arch_uuid)
+[ -r /run/boot.pair_ok ] && BOOT_PAIR_OK=$(cat /run/boot.pair_ok)
+[ -r /run/archive.verified_own ] && VERIFIED_OWN=$(cat /run/archive.verified_own)
+
+if [ -z "$ARCH_DEV" ] || [ ! -b "$ARCH_DEV" ] || [ -z "$ARCH_DISK" ]; then
+    enter_r1 "no-candidate" "Kein gueltiger Archivkandidat – Fernsehen im RAM-Modus" "0"
+fi
+
+# Pflichtpruefung (Regel R1): Partition muss eindeutig die eigene gepaarte sein!
+if [ "$BOOT_PAIR_OK" != "1" ] || [ "$VERIFIED_OWN" != "1" ] || \
+   [ -z "$BOOT_PAIR_ID" ] || [ -z "$BOOT_ARCH_UUID" ] || [ -z "$BOOT_DISK" ] || \
+   [ "$ARCH_DISK" != "$BOOT_DISK" ] || [ "$ARCH_UUID" != "$BOOT_ARCH_UUID" ]; then
+    enter_r1 "pair-id-missing" "Paarungskennung (PAIR.ID) fehlt oder stimmt nicht – Fernsehen im RAM-Modus, Archiv bleibt schreibgeschuetzt" "0"
+fi
+
+if ! rem=$(cat "/sys/block/$ARCH_DISK/removable") || [ "$rem" != "0" ]; then
+    enter_r1 "disk-removable" "Archivgeraet ist kein internes Laufwerk – Fernsehen im RAM-Modus, Archiv bleibt schreibgeschuetzt" "0"
+fi
+if ! real_sys=$(readlink -f "/sys/block/$ARCH_DISK"); then
+    enter_r1 "disk-sysfs-error" "Geraetepfad der Archivplatte unklar – Fernsehen im RAM-Modus, Archiv bleibt schreibgeschuetzt" "0"
+fi
+case "$real_sys" in
+    */usb[0-9]*/*)
+        enter_r1 "disk-usb" "Archivgeraet liegt am USB-Bus – Fernsehen im RAM-Modus, Archiv bleibt schreibgeschuetzt" "0"
+        ;;
+esac
+
+if ! live_uuid=$(blkid -s UUID -o value "$ARCH_DEV") || [ -z "$live_uuid" ]; then
+    enter_r1 "blkid-failed" "UUID der Archivpartition nicht lesbar – Fernsehen im RAM-Modus, Archiv bleibt schreibgeschuetzt" "0"
+fi
+if ! live_label=$(blkid -s LABEL -o value "$ARCH_DEV") || [ "$live_label" != "AVGARCHIV" ]; then
+    enter_r1 "blkid-label-mismatch" "Bezeichnung der Archivpartition stimmt nicht – Fernsehen im RAM-Modus, Archiv bleibt schreibgeschuetzt" "0"
+fi
+if [ "$live_uuid" != "$ARCH_UUID" ] || [ "$live_uuid" != "$BOOT_ARCH_UUID" ]; then
+    enter_r1 "uuid-mismatch" "Archiv-UUID stimmt nicht mit PAIR.ID ueberein – Fernsehen im RAM-Modus, Archiv bleibt schreibgeschuetzt" "0"
+fi
+
+MIGRATE_TIMEOUT=120
+if cmdline_raw=$(cat /proc/cmdline); then
+    case " $cmdline_raw " in
+        *' avg.migrate_timeout='*)
+            v=$(printf '%s\n' "$cmdline_raw" | sed -n 's/.*avg\.migrate_timeout=\([0-9][0-9]*\).*/\1/p')
+            [ -n "$v" ] && [ "$v" -ge 1 ] && MIGRATE_TIMEOUT="$v"
+            ;;
+    esac
+fi
+
+# Schritt 1: Schreibschutz bestaetigen & ext4-Superblock rein lesend pruefen (KEIN e2fsck!)
+if ! blockdev --setro "$ARCH_DEV"; then
+    enter_r1 "blockdev-ro-failed" "Schreibschutz fuer Archivpartition fehlgeschlagen – Fernsehen im RAM-Modus" "0"
+fi
+if ! ro_flag=$(blockdev --getro "$ARCH_DEV") || [ "$ro_flag" != "1" ]; then
+    enter_r1 "blockdev-ro-verify" "Schreibschutz fuer Archivpartition nicht aktiv – Fernsehen im RAM-Modus" "0"
+fi
+
+dump_rc=0
+dump_out=$(timeout -k 3 10 /usr/sbin/dumpe2fs -h "$ARCH_DEV" 2>&1) || dump_rc=$?
+if [ "$dump_rc" -ne 0 ]; then
+    enter_r1 "dumpe2fs-failed" "Dateisystemkopf der Archivplatte nicht lesbar (dumpe2fs=$dump_rc) – Fernsehen im RAM-Modus, Hintergrundpruefung gestartet" "1"
+fi
+
+fs_state=$(printf '%s\n' "$dump_out" | awk -F: '/^Filesystem state:/{sub(/^[ \t]+/, "", $2); print $2; exit}')
+fs_feat=$(printf '%s\n' "$dump_out" | awk -F: '/^Filesystem features:/{sub(/^[ \t]+/, "", $2); print $2; exit}')
+stamp "ext4-Zustand $ARCH_DEV: state='${fs_state:-?}' features='${fs_feat:-?}'"
+
+case "$fs_state" in
+    *error*|*Error*)
+        write_run /run/archive.ext4_error_flag "1"
+        enter_r1 "ext4-error-flag" "Dateisystem meldet Fehlerkennzeichen ($fs_state) – Fernsehen im RAM-Modus, Hintergrundpruefung gestartet" "1"
+        ;;
+    clean)
+        ;;
+    "not clean"|"clean with orphans")
+        case " $fs_feat " in
+            *" has_journal "*)
+                stamp "Dateisystem $ARCH_DEV mit Journal nachspielbar ($fs_state)"
+                ;;
+            *)
+                enter_r1 "ext4-unclean-nojournal" "Dateisystem unsauber ohne Journal ($fs_state) – Fernsehen im RAM-Modus, Hintergrundpruefung gestartet" "1"
+                ;;
+        esac
+        ;;
+    *)
+        enter_r1 "ext4-unknown-state" "Unbekannter Dateisystemzustand (${fs_state:-leer}) – Fernsehen im RAM-Modus, Hintergrundpruefung gestartet" "1"
+        ;;
+esac
+
+# Schritt 2: Kennungen rein lesend (ro,noload) pruefen BEVOR rw freigeschaltet wird!
+if ! mount -t ext4 -o ro,noload,nosuid,nodev,noexec "$ARCH_DEV" /aufnahme; then
+    enter_r1 "ro-mount-failed" "Archivplatte im Lesemodus nicht einhaengbar – Fernsehen im RAM-Modus, Hintergrundpruefung gestartet" "1"
+fi
+
+if [ ! -f /aufnahme/avg.format ] || [ -L /aufnahme/avg.format ]; then
+    enter_r1 "invalid-marker" "Archivkennung (avg.format) fehlt oder ist ein Verweis – Fernsehen im RAM-Modus" "0"
+fi
+if ! fmt_raw=$(cat /aufnahme/avg.format); then
+    enter_r1 "marker-unreadable" "Archivkennung (avg.format) nicht lesbar – Fernsehen im RAM-Modus" "0"
+fi
+l1=$(printf '%s\n' "$fmt_raw" | sed -n '1p' | tr -d '\r\n')
+l2=$(printf '%s\n' "$fmt_raw" | sed -n '2p' | tr -d '\r\n')
+if [ "$l1" != "ReelBox-Archiv-1" ] || [ "$l2" != "$ARCH_UUID" ]; then
+    enter_r1 "invalid-marker" "Archivkennung (avg.format/UUID) stimmt nicht – Fernsehen im RAM-Modus" "0"
+fi
+
+# Review 3 Punkt 8 (gering): Existiert /aufnahme/vdr bereits, MUSS .disk-pair-id vorhanden
+# und gueltig sein – fehlende .disk-pair-id bei bestehendem /aufnahme/vdr fuehrt zu R1!
+if [ -d /aufnahme/vdr ] && [ -n "$(ls -A /aufnahme/vdr 2>/dev/null)" ]; then
+    if [ ! -f /aufnahme/vdr/.disk-pair-id ] || [ -L /aufnahme/vdr/.disk-pair-id ]; then
+        enter_r1 "pair-id-missing-on-disk" "Paarungsdatei (.disk-pair-id) fehlt in vorhandenem /aufnahme/vdr – Fernsehen im RAM-Modus" "0"
+    fi
+    if ! arch_pair=$(tr -d '\r\n' </aufnahme/vdr/.disk-pair-id); then
+        enter_r1 "pair-unreadable" "Paarungsdatei (.disk-pair-id) nicht lesbar – Fernsehen im RAM-Modus" "0"
+    fi
+    if [ "$arch_pair" != "$BOOT_PAIR_ID" ]; then
+        enter_r1 "pair-mismatch" "Archivplatte gehoert nicht zu dieser Startpartition – Fernsehen im RAM-Modus" "0"
+    fi
+fi
+
+if ! umount /aufnahme; then
+    enter_r1 "ro-umount-failed" "Vorpruefung der Archivplatte konnte nicht sauber beendet werden – Fernsehen im RAM-Modus" "0"
+fi
+
+# Schritt 3: Nur die verifizierte Archivpartition beschreibbar schalten & sofort rw einhaengen!
+if ! blockdev --setrw "/dev/$ARCH_DISK"; then
+    enter_r1 "blockdev-rw-disk" "Freigabe des Archivlaufwerks fehlgeschlagen – Fernsehen im RAM-Modus" "0"
+fi
+for part in /dev/"${ARCH_DISK}"[0-9]* /dev/"${ARCH_DISK}"p[0-9]*; do
+    [ -b "$part" ] || continue
+    if [ "$part" = "$ARCH_DEV" ]; then
+        if ! blockdev --setrw "$part"; then
+            enter_r1 "blockdev-rw-part" "Freigabe der Archivpartition fehlgeschlagen – Fernsehen im RAM-Modus" "0"
+        fi
+    else
+        if ! blockdev --setro "$part"; then
+            enter_r1 "blockdev-ro-other" "Schreibschutz fuer Nebenpartition $part fehlgeschlagen – Fernsehen im RAM-Modus" "0"
+        fi
+    fi
+done
+if ! rw_flag=$(blockdev --getro "$ARCH_DEV") || [ "$rw_flag" != "0" ]; then
+    enter_r1 "blockdev-rw-verify" "Archivpartition nicht beschreibbar schaltbar – Fernsehen im RAM-Modus" "0"
+fi
+
+if ! mount -t ext4 -o rw,noatime,nosuid,nodev,noexec,data=ordered,barrier=1,commit=5,errors=remount-ro "$ARCH_DEV" /aufnahme; then
+    enter_r1 "mount-failed" "Archivplatte nicht beschreibbar einhaengbar – Fernsehen im RAM-Modus, Hintergrundpruefung gestartet" "1"
+fi
+
+write_run /run/archive.dev "$ARCH_DEV"
+
+# Schritt 4: Alte 378-Verzeichnisse als schreibgeschuetzte Bind-Mounts bereitstellen
+if ! mkdir -p /run/archiv-378-ro/video /run/archiv-378-ro/plan; then
+    enter_r1 "ro-bind-failed" "Konnte Bind-Mount-Ziele nicht anlegen – Fernsehen im RAM-Modus" "0"
+fi
+if [ -d /aufnahme/video ]; then
+    if ! mount --bind /aufnahme/video /run/archiv-378-ro/video || \
+       ! mount -o remount,bind,ro,nosuid,nodev,noexec /run/archiv-378-ro/video; then
+        enter_r1 "ro-bind-failed" "Schreibschutz fuer 378-Videoarchiv fehlgeschlagen – Fernsehen im RAM-Modus" "0"
+    fi
+fi
+if [ -d /aufnahme/plan ]; then
+    if ! mount --bind /aufnahme/plan /run/archiv-378-ro/plan || \
+       ! mount -o remount,bind,ro,nosuid,nodev,noexec /run/archiv-378-ro/plan; then
+        enter_r1 "ro-bind-failed" "Schreibschutz fuer 378-Planungsdaten fehlgeschlagen – Fernsehen im RAM-Modus" "0"
+    fi
+fi
+stamp "Schreibgeschuetzte Bind-Mounts /run/archiv-378-ro/{plan,video} aktiv"
+
+# Freien Speicherplatz VOR dem ersten Schreibzugriff auf Partition 2 pruefen!
+if ! df_out=$(df -Pm /aufnahme); then
+    enter_r1 "df-failed" "Speicherplatz auf Archivplatte nicht ermittelbar – Fernsehen im RAM-Modus" "0"
+fi
+free_mb=$(printf '%s\n' "$df_out" | awk 'NR==2{print $4}')
+case "$free_mb" in
+    ""|*[!0-9]*)
+        enter_r1 "df-invalid" "Speicherplatzangabe der Archivplatte ungueltig – Fernsehen im RAM-Modus" "0"
+        ;;
+esac
+stamp "Archiv $ARCH_DEV beschreibbar auf /aufnahme eingehaengt (frei=${free_mb} MiB)"
+
+if [ "$free_mb" -lt 16 ]; then
+    copy_bounded_ram_settings_from_mounted
+    mount_ram_video_tmpfs || :
+    if [ ! -s /run/vdr/cfg/channels.conf ]; then
+        timeout -k 2 5 /usr/bin/avg-migrate-std --ram-fallback --src /run/archiv-378-ro --cfg /run/vdr/cfg --video /run/vdr/video --defaults /etc/vdr --ipv4-out /run/ipv4.profile >/run/log/migrate-ram.log 2>&1 || :
+    fi
+    /usr/bin/avg-migrate-std --ram-fallback --src /run/empty --cfg /run/vdr/cfg --video /run/vdr/video --defaults /etc/vdr --ipv4-out /run/ipv4.profile >/run/log/migrate-ram.log 2>&1 || :
+    write_run /run/migrate.ok "0"
+    write_run /run/storage.mode "hdd-full"
+    write_run /run/storage.reason "disk-full"
+    write_run /run/storage.notice "Aufnahmeplatte voll (${free_mb} MiB frei) – Fernsehen aktiv, bitte Aufnahmen loeschen"
+    write_run /run/vdr.cfg_dir "/run/vdr/cfg"
+    if [ -d /aufnahme/vdr-video ]; then
+        write_run /run/vdr.video_dir "/aufnahme/vdr-video"
+    else
+        write_run /run/vdr.video_dir "/run/vdr/video"
+    fi
+    stamp "WARNUNG: Aufnahmeplatte voll (${free_mb} MiB frei) – Schutzmodus aktiv"
+    exit 0
+fi
+
+if [ -s /sys/fs/pstore/dmesg-ramoops-0 ]; then
+    if ! /bin/sh /panic.sh save >/dev/null 2>&1; then
+        stamp "WARNUNG: Panikprotokoll konnte nicht nach /aufnahme/.diagnose gesichert werden"
+    fi
+fi
+
+# Schritt 5: Atomare Erstuebernahme bzw. reiner Aufnahmen-Folgeabgleich (avg-migrate-std)
+stamp "WRITE_STEP=MIGRATE_SYNC Starte avg-migrate-std (Zeitgrenze=${MIGRATE_TIMEOUT}s)"
+mig_rc=0
+mig_src="/aufnahme"
+if [ -d /aufnahme/plan ] || [ -d /aufnahme/video ]; then
+    mig_src="/run/archiv-378-ro"
+fi
+timeout -k 5 "$MIGRATE_TIMEOUT" /usr/bin/avg-migrate-std \
+    --src "$mig_src" \
+    --ro-video-prefix /run/archiv-378-ro/video \
+    --cfg /aufnahme/vdr \
+    --video /aufnahme/vdr-video \
+    --defaults /etc/vdr \
+    --ipv4-out /run/ipv4.profile \
+    --pair-id "$BOOT_PAIR_ID" \
+    --notice-out /run/storage.migration_notice >/run/log/migrate-sync.log 2>&1 || mig_rc=$?
+mig_out=$(tail -c 2048 /run/log/migrate-sync.log 2>/dev/null || echo "(keine Ausgabe)")
+stamp "$mig_out (rc=$mig_rc)"
+
+case "$mig_rc" in
+    0) ;;
+    2)
+        enter_r1 "migrate-state-corrupt" "Abgleichsdatei beschaedigt – Archiv bleibt schreibgeschuetzt, Fernsehen im RAM-Modus" "0"
+        ;;
+    124|137|143)
+        enter_r1 "migrate-timeout" "Datenuebernahme nach ${MIGRATE_TIMEOUT}s abgebrochen – Archiv bleibt schreibgeschuetzt, Fernsehen im RAM-Modus" "0"
+        ;;
+    *)
+        enter_r1 "migrate-failed" "Datenuebernahme fehlgeschlagen (rc=$mig_rc) – Archiv bleibt schreibgeschuetzt, Fernsehen im RAM-Modus" "0"
+        ;;
+esac
+
+# Abschliessende Paarungspruefung: nach Erstuebernahme oder Folgelauf muss .disk-pair-id stimmen
+if [ ! -f /aufnahme/vdr/.disk-pair-id ] || [ -L /aufnahme/vdr/.disk-pair-id ] || \
+   [ "$(tr -d '\r\n' </aufnahme/vdr/.disk-pair-id)" != "$BOOT_PAIR_ID" ]; then
+    enter_r1 "pair-verify-failed" "Paarungskennung (.disk-pair-id) nach Uebernahme ungueltig – Fernsehen im RAM-Modus" "0"
+fi
+
+# System-Befehlsmenue (commands.conf) aus dem aktiven Abbild atomar abgleichen (R2-eigene Datei),
+# damit z. B. beim Wechsel std-dev -> std-release der 378-Menuepunkt sauber verschwindet
+if [ -f /etc/vdr/commands.conf ] && ! cmp -s /etc/vdr/commands.conf /aufnahme/vdr/commands.conf 2>/dev/null; then
+    if ! cp -f /etc/vdr/commands.conf /aufnahme/vdr/commands.conf.tmp.$$ || \
+       ! sync || \
+       ! mv -f /aufnahme/vdr/commands.conf.tmp.$$ /aufnahme/vdr/commands.conf || \
+       ! sync; then
+        rm -f /aufnahme/vdr/commands.conf.tmp.$$ 2>/dev/null || :
+        enter_r1 "commands-sync-failed" "Befehlsmenue (commands.conf) nicht aktualisierbar – Fernsehen im RAM-Modus" "0"
+    fi
+fi
+
+write_run /run/migrate.ok "1"
+write_run /run/storage.mode "hdd"
+write_run /run/storage.reason "ok"
+write_run /run/vdr.cfg_dir "/aufnahme/vdr"
+write_run /run/vdr.video_dir "/aufnahme/vdr-video"
+stamp "Normalfall bereit: VDR startet direkt auf /aufnahme/vdr und /aufnahme/vdr-video"
+
+# Review 5 Befund 3: Aufeinanderfolgende ungesunde Starts eines bestaetigten Systems dauerhaft zaehlen.
+# Beim 3. Start in Folge ohne zwischenzeitliche Gesundmeldung 378 (reelbox) fuer den naechsten Start vormerken!
+cur_pending=$(cat /run/boot.pending 2>/dev/null || echo "0")
+cur_slot=$(cat /run/boot.slot 2>/dev/null || echo "")
+if [ "$cur_pending" = "0" ] && [ -n "$cur_slot" ]; then
+    hfile="/aufnahme/vdr/boot-health.state"
+    prev_slot=""
+    prev_streak=0
+    if [ -f "$hfile" ] && [ ! -L "$hfile" ]; then
+        prev_slot=$(awk -F= '$1=="slot"{print $2}' "$hfile" 2>/dev/null | tr -d '\r\n')
+        prev_streak=$(awk -F= '$1=="unhealthy_streak"{print $2}' "$hfile" 2>/dev/null | tr -d '\r\n')
+    fi
+    case "$prev_streak" in ''|*[!0-9]*) prev_streak=0 ;; esac
+    [ "$prev_slot" != "$cur_slot" ] && prev_streak=0
+    new_streak=$((prev_streak + 1))
+    {
+        printf 'slot=%s\n' "$cur_slot"
+        printf 'unhealthy_streak=%d\n' "$new_streak"
+        printf 'updated=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo ?)"
+    } >"${hfile}.tmp.$$" && sync && mv -f "${hfile}.tmp.$$" "$hfile" && sync || rm -f "${hfile}.tmp.$$" 2>/dev/null || :
+    stamp "Bestaetigtes System ($cur_slot): unhealthy_streak=$new_streak"
+    if [ "$new_streak" -ge 3 ]; then
+        fallback_target=""
+        if grep -q '^slot\.reelbox=.*:ok$' /run/boot.status 2>/dev/null; then
+            fallback_target="reelbox"
+        elif [ "$cur_slot" = "vdr_a" ] && grep -q '^slot\.vdr_b=.*:ok$' /run/boot.status 2>/dev/null; then
+            fallback_target="vdr_b"
+        elif [ "$cur_slot" = "vdr_b" ] && grep -q '^slot\.vdr_a=.*:ok$' /run/boot.status 2>/dev/null; then
+            fallback_target="vdr_a"
+        fi
+        if [ -n "$fallback_target" ]; then
+            stamp "WARNUNG: Bestaetigtes System ($cur_slot) erreicht unhealthy_streak=$new_streak -> merke $fallback_target fuer naechsten Start vor"
+            bdev=$(cat /run/boot.dev 2>/dev/null || :)
+            bdisk=$(cat /run/boot.disk 2>/dev/null || :)
+            if [ -n "$bdev" ] && [ -b "$bdev" ] && [ -n "$bdisk" ]; then
+                if blockdev --setrw "/dev/$bdisk" && blockdev --setrw "$bdev"; then
+                    fat_rc=0
+                    timeout -k 5 20 /usr/sbin/fsck.fat -a "$bdev" >/run/log/fsck-fallback378.log 2>&1 || fat_rc=$?
+                    case "$fat_rc" in
+                        0|1)
+                            mkdir -p /run/boot-commit
+                            if mount -t vfat -o rw,sync,dirsync,codepage=437,iocharset=iso8859-1,nosuid,nodev,noexec "$bdev" /run/boot-commit; then
+                                ld_f="/run/boot-commit/ldlinux.sys"
+                                [ -f /run/boot-commit/LDLINUX.SYS ] && ld_f="/run/boot-commit/LDLINUX.SYS"
+                                if timeout -k 5 20 /usr/bin/avg-bootctl set-default /run/boot-commit "$fallback_target" >/dev/null 2>&1 && \
+                                   timeout -k 5 20 /usr/bin/avg-bootctl set-once "$ld_f" "$fallback_target" >/dev/null 2>&1; then
+                                    if st_fb=$(timeout -k 5 20 /usr/bin/avg-bootctl status /run/boot-commit 2>/dev/null); then
+                                        printf '%s\n' "$st_fb" >/run/boot.status.tmp.$$ && mv -f /run/boot.status.tmp.$$ /run/boot.status || :
+                                    fi
+                                    write_run /run/boot.fallback_378_armed "1"
+                                    stamp "$fallback_target als Rueckfall auf $bdev vorgemerkt (wird bei Gesundmeldung wieder aufgehoben)"
+                                fi
+                                sync || :
+                                umount /run/boot-commit || :
+                            fi
+                            ;;
+                    esac
+                    blockdev --flushbufs "$bdev" || :
+                    blockdev --setro "$bdev" || :
+                fi
+            fi
+        fi
+    fi
+fi
+
+# Flugschreiber-Zielverzeichnis auf Partition 2 bereitstellen & begrenzen (max. 3 & 150 MiB)
+mkdir -p /aufnahme/vdr/protokoll/stillstand 2>/dev/null || :
+if [ -x /usr/bin/avg-stillstand-prune ]; then
+    /usr/bin/avg-stillstand-prune /aufnahme/vdr/protokoll/stillstand >/dev/null 2>&1 || :
+fi
+
+# Review 5 Befund 4: Startprotokolle, Zustand und Uebernahmebericht sofort auf Partition 2 sichern
+if [ -x /usr/bin/avg-boot-log-save ]; then
+    /usr/bin/avg-boot-log-save "attach-ok" >/dev/null 2>&1 || :
+fi
+exit 0

@@ -1,0 +1,350 @@
+diff -ruN a/config.c b/config.c
+--- a/config.c	2026-12-27 07:54:21.957544033 +0100
++++ b/config.c	2026-12-27 07:54:22.013543956 +0100
+@@ -48,6 +48,8 @@
+     numkeyMode = 0;
+     useRemoteTimers = 0;
+     hideLastGroup = 0;
++    radioChannelsMode = 1;
++    noEpgChannelsMode = 1;
+     hideChannelLogos = 1;
+     logoWidthRatio = 13;
+     logoHeightRatio = 10;
+@@ -312,6 +314,8 @@
+     else if (strcmp(Name, "closeOnSwitch") == 0)            closeOnSwitch = atoi(Value);
+     else if (strcmp(Name, "useRemoteTimers") == 0)          useRemoteTimers = atoi(Value);
+     else if (strcmp(Name, "hideLastGroup") == 0)            hideLastGroup = atoi(Value);
++    else if (strcmp(Name, "radioChannelsMode") == 0)        { int v = atoi(Value); radioChannelsMode = (v < 0 ? 0 : (v > 2 ? 2 : v)); }
++    else if (strcmp(Name, "noEpgChannelsMode") == 0)        { int v = atoi(Value); noEpgChannelsMode = (v < 0 ? 0 : (v > 2 ? 2 : v)); }
+     else if (strcmp(Name, "hideEpgImages") == 0)            hideEpgImages = atoi(Value);
+     else if (strcmp(Name, "epgImageWidth") == 0)            epgImageWidth = atoi(Value);
+     else if (strcmp(Name, "epgImageHeight") == 0)           epgImageHeight = atoi(Value);
+diff -ruN a/config.h b/config.h
+--- a/config.h	2026-12-27 07:54:21.957544033 +0100
++++ b/config.h	2026-12-27 07:54:22.009543961 +0100
+@@ -133,6 +133,8 @@
+     int numkeyMode;
+     int useRemoteTimers;
+     int hideLastGroup;
++    int radioChannelsMode;
++    int noEpgChannelsMode;
+     int hideChannelLogos;
+     int logoWidthRatio;
+     int logoHeightRatio;
+diff -ruN a/setup.c b/setup.c
+--- a/setup.c	2026-12-26 21:00:12.031442878 +0100
++++ b/setup.c	2026-12-27 07:54:22.013543956 +0100
+@@ -86,6 +86,8 @@
+     SetupStore("useRemoteTimers", config.useRemoteTimers);
+     SetupStore("closeOnSwitch", config.closeOnSwitch);
+     SetupStore("hideLastGroup", config.hideLastGroup);
++    SetupStore("radioChannelsMode", config.radioChannelsMode);
++    SetupStore("noEpgChannelsMode", config.noEpgChannelsMode);
+     SetupStore("hideChannelLogos", config.hideChannelLogos);
+     SetupStore("logoExtension", config.logoExtension);
+     SetupStore("logoWidthRatio", config.logoWidthRatio);
+@@ -199,6 +201,9 @@
+     blueMode[2] = tr("Blue: Favorites / Switch, Ok: Detailed EPG");
+     numMode[0] = tr("Timely Jump");
+     numMode[1] = tr("Jump to specific channel");
++    channelFilterMode[0] = "Normal (Kanalliste)";
++    channelFilterMode[1] = "Am Ende";
++    channelFilterMode[2] = "Ausblenden";
+     Set();
+ }
+ 
+@@ -226,6 +231,8 @@
+     Add(new cMenuEditBoolItem(tr("Close TVGuide after channel switch"), &tmpConfig->closeOnSwitch));
+     Add(new cMenuEditStraItem(tr("Functionality of numeric Keys"), &tmpConfig->numkeyMode, 2,  numMode));
+     Add(new cMenuEditBoolItem(tr("Hide last Channel Group"), &tmpConfig->hideLastGroup));
++    Add(new cMenuEditStraItem("Radiosender in Matrix", &tmpConfig->radioChannelsMode, 3, channelFilterMode));
++    Add(new cMenuEditStraItem("Sender ohne Programm", &tmpConfig->noEpgChannelsMode, 3, channelFilterMode));
+     if (tmpConfig->displayMode == eVertical) {
+         Add(new cMenuEditIntItem(tr("Big Step (Keys 1 / 3) in hours"), &tmpConfig->bigStepHours, 1, 12));
+         Add(new cMenuEditIntItem(tr("Huge Step (Keys 4 / 6) in hours"), &tmpConfig->hugeStepHours, 13, 48));
+diff -ruN a/setup.h b/setup.h
+--- a/setup.h	2026-12-26 21:00:12.031442878 +0100
++++ b/setup.h	2026-12-27 07:54:22.013543956 +0100
+@@ -40,6 +40,7 @@
+         const char * jumpMode[2];
+         const char * blueMode[3];
+         const char * numMode[2];
++        const char * channelFilterMode[3];
+         void Set(void);
+     public:
+         cMenuSetupGeneral(cTVGuideConfig *data);
+diff -ruN a/tvguide.c b/tvguide.c
+--- a/tvguide.c	2026-12-27 07:54:21.961544028 +0100
++++ b/tvguide.c	2026-12-27 07:54:22.013543956 +0100
+@@ -162,10 +162,31 @@
+ }
+ 
+ const char **cPluginTvguide::SVDRPHelpPages(void) {
+-  return nullptr;
++  static const char *HelpPages[] = {
++    "CHANNELS\n"
++    "    List channels in effective EPG matrix order (number|name|radio|hasEpg).",
++    nullptr
++  };
++  return HelpPages;
+ }
+ 
+ cString cPluginTvguide::SVDRPCommand(const char *Command, const char *Option, int &ReplyCode) {
++  if (strcasecmp(Command, "CHANNELS") == 0) {
++      std::vector<sMatrixChannelEntry> ordered = BuildMatrixChannels(nullptr);
++      std::string out;
++      for (size_t i = 0; i < ordered.size(); ++i) {
++          if (i > 0)
++              out += '\n';
++          char buf[64];
++          snprintf(buf, sizeof(buf), "%d|", ordered[i].number);
++          out += buf;
++          out += ordered[i].name;
++          out += ordered[i].isRadio ? "|1|" : "|0|";
++          out += ordered[i].hasEpg ? "1" : "0";
++      }
++      ReplyCode = 900;
++      return cString(out.c_str());
++  }
+   return nullptr;
+ }
+ 
+diff -ruN a/tvguideosd.c b/tvguideosd.c
+--- a/tvguideosd.c	2026-12-27 07:54:21.961544028 +0100
++++ b/tvguideosd.c	2026-12-27 07:54:22.013543956 +0100
+@@ -148,37 +148,77 @@
+     cPixmap::Unlock();
+ }
+ 
+-void cTvGuideOsd::DrawOsd() {
+-    int numBack = config.numGrids / 2;
+-    int offset = 0;
+-    tChannelID startId = tChannelID::InvalidID;
++std::vector<sMatrixChannelEntry> BuildMatrixChannels(cChannelGroups *groups) {
++    struct sRanked {
++        sMatrixChannelEntry entry;
++        int rank = 0;
++    };
++    std::vector<sRanked> kept;
++    std::vector<sMatrixChannelEntry> fallbackTv;
++    std::vector<sMatrixChannelEntry> fallbackAll;
+     {
+         LOCK_CHANNELS_READ;
+-        const cChannel *startChannel = Channels->GetByNumber(cDevice::CurrentChannel());
+-        if (!startChannel) {
+-            for (const cChannel *ch = Channels->First(); ch; ch = Channels->Next(ch)) {
+-                if (!ch->GroupSep()) {
+-                    startChannel = ch;
+-                    break;
+-                }
+-            }
+-        }
+-        if (startChannel) {
+-            const cChannel *cur = startChannel;
+-            for (const cChannel *ch = Channels->Prev(cur); ch && offset < numBack; ch = Channels->Prev(ch)) {
+-                if (!ch->GroupSep()) {
+-                    cur = ch;
+-                    offset++;
+-                }
+-            }
+-            startId = cur->GetChannelID();
++        LOCK_SCHEDULES_READ;
++        for (const cChannel *ch = Channels->First(); ch; ch = Channels->Next(ch)) {
++            if (ch->GroupSep())
++                continue;
++            if (config.hideLastGroup && groups && groups->IsInLastGroup(ch))
++                break;
++            sMatrixChannelEntry entry;
++            entry.id = ch->GetChannelID();
++            entry.number = ch->Number();
++            entry.name = ch->Name() ? ch->Name() : "";
++            entry.isRadio = (ch->Vpid() == 0);
++            const cSchedule *sched = Schedules->GetSchedule(entry.id);
++            entry.hasEpg = (sched && sched->Events() && sched->Events()->First() != nullptr);
++            fallbackAll.push_back(entry);
++            if (!entry.isRadio)
++                fallbackTv.push_back(entry);
++            if (entry.isRadio && config.radioChannelsMode == 2)
++                continue;
++            if (!entry.hasEpg && config.noEpgChannelsMode == 2)
++                continue;
++            int rank = 0;
++            if (entry.isRadio && config.radioChannelsMode == 1)
++                rank += 2;
++            if (!entry.hasEpg && config.noEpgChannelsMode == 1)
++                rank += 1;
++            kept.push_back(sRanked{std::move(entry), rank});
+         }
+     }
+-    if (!startId.Valid()) {
++    if (kept.empty()) {
++        if (!fallbackTv.empty())
++            return fallbackTv;
++        return fallbackAll;
++    }
++    std::stable_sort(kept.begin(), kept.end(), [](const sRanked &a, const sRanked &b) {
++        return a.rank < b.rank;
++    });
++    std::vector<sMatrixChannelEntry> out;
++    out.reserve(kept.size());
++    for (auto &item : kept)
++        out.push_back(std::move(item.entry));
++    return out;
++}
++
++void cTvGuideOsd::DrawOsd() {
++    std::vector<sMatrixChannelEntry> ordered = BuildMatrixChannels(channelGroups);
++    if (ordered.empty()) {
+         DrawEmptyState();
+         return;
+     }
+-    CreateChannels(startId, offset, true);
++    int curNum = cDevice::CurrentChannel();
++    int curIdx = 0;
++    for (size_t i = 0; i < ordered.size(); ++i) {
++        if (ordered[i].number == curNum) {
++            curIdx = (int)i;
++            break;
++        }
++    }
++    int numBack = config.numGrids / 2;
++    int startIdx = std::max(0, curIdx - numBack);
++    int offset = curIdx - startIdx;
++    CreateChannels(ordered[startIdx].id, offset, true);
+ }
+ 
+ void cTvGuideOsd::CreateChannels(tChannelID startChannelId, int activeChannel, bool init, time_t focusTimeOverride) {
+@@ -189,47 +229,35 @@
+         return;
+     }
+ 
++    std::vector<sMatrixChannelEntry> ordered = BuildMatrixChannels(channelGroups);
+     std::vector<sChannelInfo> selected;
+     selected.reserve(config.numGrids);
+-    {
+-        LOCK_CHANNELS_READ;
+-        const cChannel *channelStart = Channels->GetByChannelID(startChannelId, true);
+-        if (!channelStart) {
+-            for (const cChannel *ch = Channels->First(); ch; ch = Channels->Next(ch)) {
+-                if (!ch->GroupSep()) {
+-                    channelStart = ch;
+-                    activeChannel = 0;
+-                    break;
+-                }
++    if (!ordered.empty()) {
++        int startIdx = -1;
++        for (size_t i = 0; i < ordered.size(); ++i) {
++            if (ordered[i].id == startChannelId) {
++                startIdx = (int)i;
++                break;
+             }
+         }
+-        if (channelStart) {
+-            for (const cChannel *ch = channelStart; ch && (int)selected.size() < config.numGrids; ch = Channels->Next(ch)) {
+-                if (!ch->GroupSep()) {
+-                    if (config.hideLastGroup && channelGroups && channelGroups->IsInLastGroup(ch))
+-                        break;
+-                    sChannelInfo info;
+-                    info.id = ch->GetChannelID();
+-                    info.number = ch->Number();
+-                    info.name = ch->Name() ? ch->Name() : "";
+-                    selected.push_back(std::move(info));
+-                }
+-            }
+-            // If fewer than numGrids channels remain after channelStart, backfill backwards cleanly.
+-            if ((int)selected.size() < config.numGrids) {
+-                for (const cChannel *ch = Channels->Prev(channelStart);
+-                     ch && (int)selected.size() < config.numGrids;
+-                     ch = Channels->Prev(ch)) {
+-                    if (!ch->GroupSep()) {
+-                        sChannelInfo info;
+-                        info.id = ch->GetChannelID();
+-                        info.number = ch->Number();
+-                        info.name = ch->Name() ? ch->Name() : "";
+-                        selected.insert(selected.begin(), std::move(info));
+-                        activeChannel++;
+-                    }
+-                }
+-            }
++        if (startIdx < 0) {
++            startIdx = 0;
++            activeChannel = 0;
++        }
++        for (int i = startIdx; i < (int)ordered.size() && (int)selected.size() < config.numGrids; ++i) {
++            sChannelInfo info;
++            info.id = ordered[i].id;
++            info.number = ordered[i].number;
++            info.name = ordered[i].name;
++            selected.push_back(std::move(info));
++        }
++        for (int i = startIdx - 1; i >= 0 && (int)selected.size() < config.numGrids; --i) {
++            sChannelInfo info;
++            info.id = ordered[i].id;
++            info.number = ordered[i].number;
++            info.name = ordered[i].name;
++            selected.insert(selected.begin(), std::move(info));
++            activeChannel++;
+         }
+     }
+ 
+@@ -396,21 +424,17 @@
+     bool foundCur = false;
+     bool foundNext = false;
+     {
+-        LOCK_CHANNELS_READ;
+-        const cChannel *currentChannel = Channels->GetByChannelID(curId, true);
+-        if (currentChannel) {
+-            foundCur = true;
+-            for (const cChannel *ch = (channelDirection == eForward) ? Channels->Next(currentChannel) : Channels->Prev(currentChannel);
+-                 ch;
+-                 ch = (channelDirection == eForward) ? Channels->Next(ch) : Channels->Prev(ch)) {
+-                if (ch->GroupSep())
+-                    continue;
+-                if ((channelDirection == eForward) && config.hideLastGroup && channelGroups && channelGroups->IsInLastGroup(ch))
+-                    break;
+-                nextInfo.id = ch->GetChannelID();
+-                nextInfo.number = ch->Number();
+-                nextInfo.name = ch->Name() ? ch->Name() : "";
+-                foundNext = true;
++        std::vector<sMatrixChannelEntry> ordered = BuildMatrixChannels(channelGroups);
++        for (size_t i = 0; i < ordered.size(); ++i) {
++            if (ordered[i].id == curId) {
++                foundCur = true;
++                int nextIdx = (channelDirection == eForward) ? ((int)i + 1) : ((int)i - 1);
++                if (nextIdx >= 0 && nextIdx < (int)ordered.size()) {
++                    nextInfo.id = ordered[nextIdx].id;
++                    nextInfo.number = ordered[nextIdx].number;
++                    nextInfo.name = ordered[nextIdx].name;
++                    foundNext = true;
++                }
+                 break;
+             }
+         }
+diff -ruN a/tvguideosd.h b/tvguideosd.h
+--- a/tvguideosd.h	2026-12-27 07:54:21.965544022 +0100
++++ b/tvguideosd.h	2026-12-27 07:54:22.013543956 +0100
+@@ -2,6 +2,7 @@
+ #define __TVGUIDE_TVGUIDEOSD_H
+ 
+ #include <string>
++#include <vector>
+ #include <vdr/channels.h>
+ #include <vdr/epg.h>
+ #include "timemanager.h"
+@@ -15,6 +16,16 @@
+ #include "recmenuview.h"
+ #include "channeljump.h"
+ 
++struct sMatrixChannelEntry {
++  tChannelID id;
++  int number = 0;
++  std::string name;
++  bool isRadio = false;
++  bool hasEpg = false;
++};
++
++std::vector<sMatrixChannelEntry> BuildMatrixChannels(cChannelGroups *groups);
++
+ struct sDeletePromptState {
+   bool active = false;
+   tChannelID channelId;

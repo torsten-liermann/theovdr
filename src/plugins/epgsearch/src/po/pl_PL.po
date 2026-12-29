@@ -1,0 +1,1388 @@
+# VDR plugin language source file.
+# Copyright (C) 2007 Klaus Schmidinger <kls@cadsoft.de>
+# This file is distributed under the same license as the VDR package.
+# Michael Rakowski <mrak@gmx.de>, 2002
+# Tomasz Maciej Nowak <tomek_n@o2.pl>, 2025
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: vdr-epgsearch 2.4.5\n"
+"Report-Msgid-Bugs-To: <see README>\n"
+"POT-Creation-Date: 2025-12-16 00:57+0100\n"
+"PO-Revision-Date: 2025-12-27 22:41+0100\n"
+"Last-Translator: tomek_n@o2.pl\n"
+"Language-Team: Polish <vdr@linuxtv.org>\n"
+"Language: pl_PL\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Channel groups"
+msgstr "Grupy kanałów"
+
+msgid "Button$Select"
+msgstr "Zaznacz"
+
+msgid "Channel group used by:"
+msgstr "Grupa kanałów używana przez:"
+
+msgid "Edit$Delete group?"
+msgstr "Usunąć grupę?"
+
+msgid "Edit channel group"
+msgstr "Edycja grupy kanałów"
+
+msgid "Group name"
+msgstr "Nazwa grupy"
+
+msgid "Button$Invert selection"
+msgstr "Odwróć zaznaczenie"
+
+msgid "Button$All yes"
+msgstr "Wszystkie na tak"
+
+msgid "Button$All no"
+msgstr "Wszystkie na nie"
+
+msgid "Group name is empty!"
+msgstr "Nawa grupy jest pusta!"
+
+msgid "Group name already exists!"
+msgstr "Ta nazwa grupy jest już zajęta!"
+
+msgid "Direct access to epgsearch's conflict check menu"
+msgstr "Bezpośredni dostęp do menu sprawdzającego konflikty"
+
+msgid "Timer conflicts"
+msgstr "Konflikty w planie nagrań"
+
+msgid "Conflict info in main menu"
+msgstr "Informacja o konfliktach w głównym menu"
+
+msgid "next"
+msgstr "następne"
+
+#, c-format
+msgid "timer conflict at %s! Show it?"
+msgstr "Konflikt przy %s? Pokazać go?"
+
+#, c-format
+msgid "%d timer conflicts! First at %s. Show them?"
+msgstr "%d konfliktów! Pierwszy przy %s. Pokazać je?"
+
+msgid "search the EPG for repeats and more"
+msgstr "Szukaj powtórek i innych w EPG"
+
+msgid "Program guide"
+msgstr "Przewodnik po programach"
+
+msgid "search timer update running"
+msgstr "Aktualizacja planowanych nagrań w toku"
+
+msgid "Direct access to epgsearch's search menu"
+msgstr "Bezpośredni dostęp do menu wyszukiwarki"
+
+msgid "Search"
+msgstr "Szukaj"
+
+msgid "EpgSearch-Search in main menu"
+msgstr "Pokaż wyszukiwarkę w głównym menu"
+
+msgid "Button$Help"
+msgstr "Pomoc"
+
+msgid "Standard"
+msgstr ""
+
+msgid "Button$Commands"
+msgstr "Komendy"
+
+msgid "Button$Search"
+msgstr "Szukaj"
+
+msgid "never"
+msgstr "nigdy"
+
+msgid "always"
+msgstr "zawsze"
+
+msgid "smart"
+msgstr "sprytne"
+
+msgid "before user-def. times"
+msgstr "przed zdefiniowanym czasem"
+
+msgid "after user-def. times"
+msgstr "po zdefiniowanym czasie"
+
+msgid "before 'next'"
+msgstr "przed 'następnym'"
+
+msgid "General"
+msgstr "Główne"
+
+msgid "EPG menus"
+msgstr "Menu EPG"
+
+msgid "User-defined EPG times"
+msgstr "Czasy EPG zdefiniowane przez użytkownika"
+
+msgid "Timer programming"
+msgstr "Planowanie nagrań"
+
+msgid "Search and search timers"
+msgstr "Szukanie i seryjne nagrywanie"
+
+msgid "Timer conflict checking"
+msgstr "Sprawdzanie konfliktów w planie nagrań"
+
+msgid "Email notification"
+msgstr "Informacja w e-mailu"
+
+msgid "Hide main menu entry"
+msgstr "Ukryj pozycję w głównym menu"
+
+msgid "Help$Hides the main menu entry and may be useful if this plugin is used to replace the original 'Schedule' entry."
+msgstr "Ukrywa pozycję w głównym menu a może być użyteczne aby zastąpić podstawową pozycję 'Program'."
+
+msgid "Main menu entry"
+msgstr "Nazwa pozycji w głównym menu"
+
+msgid "Help$The name of the main menu entry which defaults to 'Programm guide'."
+msgstr "Nazwa pozycji w głównym menu, domyślnie będzie 'Programm guide'."
+
+msgid "Replace original schedule"
+msgstr "Zastąp oryginalną pozycję 'Program'."
+
+msgid "Help$When VDR is patched to allow this plugin to replace the original 'Schedule' entry, you can de/activate this replacement here."
+msgstr "Gdy VDR rozszerzone o możliwość zastąpienia oryginalnej pozycji 'Program', tutaj można włączyć/wyłączyć zastąpienie."
+
+msgid "Start menu"
+msgstr "Menu startowe"
+
+msgid "Help$Choose between 'Overview - Now' and 'Schedule' as start menu when this plugin is called."
+msgstr "Wybór pomiędzy 'Grane teraz' i 'Program' kiedy wtyczka zostanie wywołana."
+
+msgid "Ok key"
+msgstr "Przycisk Ok"
+
+msgid ""
+"Help$Choose here the behavior of key 'Ok'. You can use it to display the summary or to switch to the corresponding channel.\n"
+"Note: the functionality of key 'blue' (Switch/Info/Search) depends on this setting."
+msgstr ""
+"Wybierz tutaj zachowanie przycisku 'Ok'. Można wybrać pomiędzy wyświetlaniem podsumowania a przełączeniem kanału.\n"
+"Notka: funkcja przycisku 'Niebieski' (Przełącz/Info/Szukaj) zależy od tego wyboru."
+
+msgid "Red key"
+msgstr "Czerwony przycisk"
+
+msgid ""
+"Help$Choose which standard function ('Record' or 'Commands') you like to have on the red key.\n"
+"(Can be toggled with key '0')"
+msgstr ""
+"Wybierz jaką funkcję ('Nagraj' albo 'Komendy') będzie wywoływał ten przycisk.\n"
+"(Może być przełączane z przyciskiem '0')"
+
+msgid "Blue key"
+msgstr "Niebieski przycisk"
+
+msgid ""
+"Help$Choose which standard function ('Switch'/'Info' or 'Search') you like to have on the blue key.\n"
+"(Can be toggled with key '0')"
+msgstr ""
+"Wybierz jaką funkcję ('Przełącz'/'Info' albo 'Szukaj') będzie wywoływał ten przycisk.\r\n"
+"(Może być przełączane z przyciskiem '0')"
+
+msgid "Show progress in 'Now'"
+msgstr "Pokaż postęp w 'Teraz'"
+
+msgid "Help$Shows a progress bar in 'Overview - Now' that informs about the remaining time of the current event."
+msgstr "Pokazuje pasek postępu w 'Grane teraz' informujący o pozostałym czasie bieżącej audycji."
+
+msgid "Show channel numbers"
+msgstr "Pokaż numery kanałów"
+
+msgid ""
+"Help$Display channel numbers in 'Overview - Now'.\n"
+"\n"
+"(To completely define your own menu look please inspect the MANUAL)"
+msgstr ""
+"Pokaż numery kanałów w 'Grane teraz'.\n"
+"\n"
+"(Aby uzyskać pełną wiedzę dot. dostosowywania wyglądu menu, zajrzyj do MANUAL)"
+
+msgid "Show channel separators"
+msgstr "Pokaż separatory kanałów"
+
+msgid "Help$Display VDR channel groups as separators between your channels in 'Overview - Now'."
+msgstr "Wyświetlaj grupy kanałów VDR jako separatory kanałów w 'Grane teraz'."
+
+msgid "Show day separators"
+msgstr "Pokaż dobowy separator"
+
+msgid "Help$Display a separator line at day break in 'Schedule'."
+msgstr "Pokaż separator na zakończenie dnia w 'Pprogram'."
+
+msgid "Show radio channels"
+msgstr "Pokaż radiostacje"
+
+msgid "Help$Show also radio channels."
+msgstr "Pokazuj również kanały radiowe."
+
+msgid "Limit channels from 1 to"
+msgstr "Ogranicz wyświetlane kanały od 1 do"
+
+msgid "Help$If you have a large channel set you can speed up things when you limit the displayed channels with this setting. Use '0' to disable the limit."
+msgstr "Jeżeli masz dużą liczbę kanałów, możesz przyśpieszyć operacje ograniczając ich liczbę za pomocą tego ustawienia. Użyj '0' aby wyłączyć ograniczenie."
+
+msgid "'One press' timer creation"
+msgstr "'Jedno naciśnięcie' dodaje do planu"
+
+msgid "Help$When a timer is created with 'Record' you can choose between an immediate creation of the timer or the display of the timer edit menu."
+msgstr "Kiedy dodawana jest pozycja do planu nagrań przyciskiem 'Nagraj', możesz wybrać pomiędzy natychmiastowym utworzeniem pozycji albo wejść w menu edycji."
+
+msgid "Show channels without EPG"
+msgstr "Pokaż kanały bez EPG"
+
+msgid "Help$Choose 'yes' here if you want to display channels without EPG in 'Overview - Now'. 'Ok' on these entries switches the channel."
+msgstr "Wybierz 'Tak' jeżeli chcesz wyświetlać kanały bez EPG w 'Grane teraz'. 'Ok' powoduje przełączenie na wybrany kanał."
+
+msgid "Time interval for 'FRew' / 'FFwd' [min]"
+msgstr "Zakres skoku dla 'Cofnij/Przewiń' (min)"
+
+msgid ""
+"Help$Choose here the time interval which should be used for jumping through the EPG by pressing 'FRew' / 'FFwd'.\n"
+"\n"
+"(If you don't have those keys, you can toggle to this functionality pressing '0' and get '<<' and '>>' on the keys green and yellow)"
+msgstr ""
+"Wybierz zakres czasu jaki zostanie użyty do skakania po EPG naciskając 'Cofnij/Przewiń'.\n"
+"\n"
+"(Jeżeli klawiatura pilota nie posiada tych przycisków, możesz uruchomić tą funkcję na przyciskach 'Zielony(<<)/Żółty(>>)' wprowadzając '0'.)"
+
+msgid "Toggle Green/Yellow"
+msgstr "Przełącz 'Zielony/Żółty'"
+
+msgid "Help$Specify if green and yellow shall also be switched when pressing '0'."
+msgstr "Podaj czy przyciski 'Zielony' i 'Żółty' powinny być przełączone po wciśnięciu '0'."
+
+msgid "Show favorites menu"
+msgstr "Pokaż listę ulubionych"
+
+msgid ""
+"Help$A favorites menu can display a list of your favorite broadcasts. Enable this if you want an additional menu besides 'Now' and 'Next'\n"
+"Any search can be used as a favorite. You only have to set the option 'Use in favorites menu' when editing a search."
+msgstr ""
+"Lista ulubionych może wyświetlać twoje ulubione audycje. Włącz, jeżeli chcesz dodatkowe menu oprócz 'Teraz' i 'Następne'\n"
+"Każde wyszukiwanie może zostać oznaczone jako ulubione, potrzeba tylko aktywować 'Użyj w ulubionych' podczas edycji."
+
+msgid "for the next ... hours"
+msgstr "dla następnych ... godzin"
+
+msgid "Help$This value controls the time span used to display your favorites."
+msgstr "Kontroluje odstęp czasowy używany do wyświetlania ulubionych."
+
+#, c-format
+msgid "Use user-defined time %d"
+msgstr "Użyj czasu zdefiniowanego przez użytkownika %d"
+
+msgid "Help$Besides 'Now' and 'Next' you can specify up to 4 other times in the EPG which can be used by repeatedly pressing the green key, e.g. 'prime time', 'late night',..."
+msgstr "Poza 'Teraz' i 'Następne' możesz podać do czterech innych czasów w EPG, które mogą zostać wywołane naciskając wielokrotnie 'Zielony' przycisk n.p.: 'Prime Time', 'Późna noc'."
+
+msgid "Description"
+msgstr "Opis"
+
+msgid "Help$This is the description for your user-defined time as it will appear as label on the green button."
+msgstr "Opis dla zdefiniowanego przez użytkownika czasu, które będzie wyświetlane na zielonym przycisku."
+
+msgid "Time"
+msgstr "Czas"
+
+msgid "Help$Specify the user-defined time here in 'HH:MM'."
+msgstr "Podaj czas 'HH:MM'."
+
+msgid "Use VDR's timer edit menu"
+msgstr "Użyj menu edycji pozycji w planie nagrań z VDR"
+
+msgid ""
+"Help$This plugin has its own timer edit menu extending the original one with some extra functionality like\n"
+"- an additional directory entry\n"
+"- user-defined days of week for repeating timers\n"
+"- adding an episode name\n"
+"- support for EPG variables (see MANUAL)"
+msgstr ""
+"Ta wtyczka posiada własne menu edycji rozszerzające to z VDR o kilka funkcji jak\n"
+"- dodatkowa pozycja z katalogiem\n"
+"- zdefiniowane przez użytkownika dni tygodnia powtórzeń pozycji w planie nagrań\n"
+"- dodanie nazwy odcinka\n"
+"- wsparcie dla zmiennych EPG (patrz MANUAL)"
+
+msgid "Default recording dir"
+msgstr "Domyślny katalog nagrań"
+
+msgid "Help$When creating a timer you can specify here a default recording directory."
+msgstr "Podczas dodawania pozycji w planie nagrań, możesz podać katalog, do którego zapisać nagranie."
+
+msgid "Add episode to manual timers"
+msgstr "Dodaj odcinek do pozycji dodawanych ręcznie do planu nagrań"
+
+msgid ""
+"Help$If you create a timer for a series, you can automatically add the episode name.\n"
+"\n"
+"- never: no addition\n"
+"- always: always add episode name if present\n"
+"- smart: add only if event lasts less than 80 mins."
+msgstr ""
+"Jeżeli dodasz pozycję w planie nagrań dot. serialu, możesz automatycznie nazwać odcinek.\n"
+"\n"
+"- nigdy: bez nazywania\n"
+"- zawsze: nazwij odcinek jeżeli nazwa jest dostępna\n"
+"- sprytnie: nazwij tylko gdy audycja trwa mniej niż 80 minut."
+
+msgid "Default timer check method"
+msgstr "Domyślna metoda weryfikacji pozycji w planie nagrań"
+
+msgid ""
+"Help$Manual timers can be checked for EPG changes. Here you can setup the default check method for each channel. Choose between\n"
+"\n"
+"- no checking\n"
+"- by event ID: checks by an event ID supplied by the channel provider.\n"
+"- by channel and time: check by the duration match."
+msgstr ""
+"Ręcznie dodane pozycje w planie nagrań mogą zostać sprawdzone w przypadku zmian w EPG. Tutaj możesz wybrać metodę\n"
+"\n"
+"- bez sprawdzenia\n"
+"- poprzez ID audycji: porównuje z ID audycji podanego przez dostawcę\n"
+"- poprzez kanał i czas: porównuje czas trwania audycji."
+
+msgid "Button$Setup"
+msgstr "Ustawienia"
+
+msgid "Use search timers"
+msgstr "Używaj seryjnego nagrywania"
+
+msgid "Help$'Search timers' can be used to automatically create timers for events that match your search criteria."
+msgstr "'Seryjne nagrywanie' potrafi automatycznie utworzyć pozycję w planie nagrań, które pasuje do kryteriów wyszukiwania."
+
+msgid "  Update interval [min]"
+msgstr "  Interwał aktualizacji (min)"
+
+msgid "Help$Specify here the time interval to be used when searching for events in the background."
+msgstr "Podaj odstęp czasu jaki ma być użyty do wyszukiwania audycji w tle."
+
+msgid "  SVDRP port"
+msgstr "  Port SVDRP"
+
+msgid "Help$Programming of new timers or timer changes is done with SVDRP. The default value should be correct, so change it only if you know what you are doing."
+msgstr "Programowanie nowych pozycji w planie nagrań i ich zmiana odbywa się poprzez SVDRP. Domyślna wartość powinna być ok, zmień jeżeli tak nie jest."
+
+msgid "Delay internal threads ... seconds"
+msgstr "Opóźnienie wewnętrznych wątków ... sekund"
+
+msgid "Help$This value delays starting the search-timer update thread for the given range of seconds"
+msgstr "Ta wartość opóźnia start wątku aktualizacji serii nagrywań wg podanego zakresu sekund"
+
+msgid "Help$Specify here the default priority of timers created with this plugin. This value can also be adjusted for each search itself."
+msgstr "Podaj domyślny priorytet dla pozycji w planie nagrań utworzonych przez wtyczkę. Wartość ta może być dopasowana indywidualnie."
+
+msgid "Help$Specify here the default lifetime of timers/recordings created with this plugin. This value can also be adjusted for each search itself."
+msgstr "Podaj domyślny czas życia dla pozycji w planie nagrań oraz nagrań utworzonych przez wtyczkę. Wartość ta może być dopasowana indywidualnie."
+
+msgid "Help$Specify here the default start recording margin of timers/recordings created with this plugin. This value can also be adjusted for each search itself."
+msgstr "Podaj domyślny margines startu dla pozycji w planie nagrań oraz nagrań utworzonych przez wtyczkę. Wartość ta może być dopasowana indywidualnie."
+
+msgid "Help$Specify here the default stop recording margin of timers/recordings created with this plugin. This value can also be adjusted for each search itself."
+msgstr "Podaj domyślny margines zakończenia dla pozycji w planie nagrań oraz nagrań utworzonych przez wtyczkę. Wartość ta może być dopasowana indywidualnie."
+
+msgid "Allowed errors"
+msgstr "Dopuszczalne błędy"
+
+msgid "Help$Specify here the allowed reception errors before a recording is marked incomplete."
+msgstr "Podaj dopuszczalne błędy odbioru zanim nagranie zostanie oznaczone jako niekompletne."
+
+msgid "No announcements when replaying"
+msgstr "Bez zapowiedzi kiedy odtwarzanie w toku"
+
+msgid "Help$Set this to 'yes' if you don't like to get any announcements of broadcasts if you currently replay anything."
+msgstr "Ustaw na 'tak', jeżeli nie chcesz widzieć zapowiedzi audycji, kiedy odtwarzanie jest w toku."
+
+msgid "Recreate timers after deletion"
+msgstr "Odtwórz pozycję w planie nagrań po usunięciu"
+
+msgid "Help$Set this to 'yes' if you want timers to be recreated with the next search timer update after deleting them."
+msgstr "Ustaw na 'tak' jeżeli chcesz aby pozycja w planie nagrań została utworzona ponownie przez aktualizację, po wcześniejszym usunięciu."
+
+msgid "Check if EPG exists for ... [h]"
+msgstr "Sprawdź czy EPG istnieje przez ... (godz.)"
+
+msgid "Help$Specify how many hours of future EPG there should be and get warned else after a search timer update."
+msgstr "Podaj ile godzin EPG powinno być dostępne i daj ostrzeżenie po aktualizacji pozycji w planie nagrań jeżeli jest inaczej."
+
+msgid "Warn by OSD"
+msgstr "Ostrzeż poprzez OSD"
+
+msgid "Help$Set this to 'yes' if you want get warnings from the EPG check via OSD."
+msgstr "Ustaw na 'tak' jeżeli chcesz dostać ostrzeżenie przez OSD po sprawdzeniu EPG."
+
+msgid "Warn by mail"
+msgstr "Ostrzeż poprzez e-mail"
+
+msgid "Help$Set this to 'yes' if you want get warnings from the EPG check by mail."
+msgstr "Ustaw na 'tak' jeżeli chcesz dostać ostrzeżenie przez e-mail po sprawdzeniu EPG."
+
+msgid "Channel group to check"
+msgstr "Grupa kanałów do sprawdzenia"
+
+msgid "Help$Specify the channel group to check."
+msgstr "Podaj grupę kanałów do sprawdzenia."
+
+msgid "Limit timer creation [d]"
+msgstr "Ogranicz dodawanie w planie nagrań do dni"
+
+msgid "Help$Limits the creation of timers to a time span in days. A value of '0' disables the limitation."
+msgstr "Liczba dni, w których nowe pozycje w planie nagrań zostaną utworzone."
+
+msgid "Ignore PayTV channels"
+msgstr "Ignoruj płatne kanały"
+
+msgid "Help$Set this to 'yes' if don't want to see events on PayTV channels when searching for repeats."
+msgstr "Ustaw na 'tak' jeżeli nie chcesz widzieć powtórek programów nadawanych w płatnych kanałach."
+
+msgid "Search templates"
+msgstr "Szablony serii nagrywań"
+
+msgid "Help$Here you can setup templates for your searches."
+msgstr "Tutaj możesz ustawić szablony dla seryjnego nagrywania."
+
+msgid "Blacklists"
+msgstr "Lista wykluczeń"
+
+msgid "Help$Here you can setup blacklists which can be used within a search to exclude events you don't like."
+msgstr "Tutaj możesz ustawić listę wykluczeń, która można aktywować podczas wyszukiwania aby pominąć audycje, których nie lubisz."
+
+msgid "Help$Here you can setup channel groups which can be used within a search. These are different to VDR channel groups and represent a set of arbitrary channels, e.g. 'FreeTV'."
+msgstr "Tutaj możesz ustawić grupy kanałów które można użyć podczas wyszukiwania. To nie są grupy zdefiniowane w VDR a grupa dowolnych kanałów n.p: 'Kanały FTA'."
+
+msgid "Ignore below priority"
+msgstr "Ignoruj priorytet ponizej"
+
+msgid "Help$If a timer with priority below the given value will fail it will not be classified as important. Only important conflicts will produce an OSD message about the conflict after an automatic conflict check."
+msgstr "Jeżeli pozycja w planie nagrań ma priorytet poniżej podanej wartości, nie będzie uznana jako istotna. Tylko konflikty pomiędzy istotnymi pozycjami będą uwzględniane w ostrzeżeniu wyświetlanym w OSD."
+
+msgid "Ignore conflict duration less ... min."
+msgstr "Ignoruj konflikty trwające mniej niż ... min."
+
+msgid "Help$If a conflicts duration is less then the given number of minutes it will not be classified as important. Only important conflicts will produce an OSD message about the conflict after an automatic conflict check."
+msgstr "Jeżeli konflikt trwa mniej niż podana ilość minut, nie zostaną uwzględnione jako istotne. Tylko istotne konflikty będą uwzględniane w ostrzeżeniu wyświetlanym w OSD."
+
+msgid "Only check within next ... days"
+msgstr "Sprawdzaj konflikty tylko przez ... dni"
+
+msgid "Help$This value reduces the conflict check to the given range of days. All other conflicts are classified as 'not yet important'."
+msgstr "Ta wartość zmniejsza przedział dni, w których konflikty będą sprawdzane. Wszystkie konflikty po tym czasie zostaną zakwalifikowane jako 'jeszcze nie istotne'."
+
+msgid "Check also remote conflicts"
+msgstr "Sprawdzaj pozycje w zdalnych planach nagrań"
+
+msgid "Help$Set this to 'yes' if the conflict check should be done for timers set on remote hosts. This needs SVDRPPeering to be set in vdr and Plugin epgsearch running on the remote host."
+msgstr "Ustaw na 'tak' jeżeli sprawdzanie konfliktów powinno zostać poszerzone o zdalne plany nagrań. To ustawienie wymaga włączenia 'Dzielenie zadań przez SVDRP' w VDR i wtyczce EpgSearch uruchomionych na zdalnym hoście."
+
+msgid "--- Automatic checking ---"
+msgstr "--- Automatyczna sprawdzanie ---"
+
+msgid "After each timer programming"
+msgstr "Po każdym dodaniu pozycji w lanie nagrań"
+
+msgid "Help$Set this to 'yes' if the conflict check should be performed after each manual timer programming. In the case of a conflict you get immediately a message that informs you about it. The message is only displayed if this timer is involved in any conflict."
+msgstr "Ustaw na 'tak' jeżeli sprawdzenie konfliktów powinno nastąpić po każdym dodaniu pozycji w planie nagrań. W przypadku konfliktu natychmiast zostanie wyświetlone ostrzeżenie o tym konflikcie. Ostrzeżenie jest wyświetlane tylko jeżeli bieżąca pozycja w planie nagrań jest w konflikcie."
+
+msgid "When a recording starts"
+msgstr "Przy rozpoczęciu nagrywania"
+
+msgid "Help$Set this to 'yes' if the conflict check should be performed when a recording starts. In the case of a conflict you get immediately a message that informs you about it. The message is only displayed if the conflict is within the next 2 hours."
+msgstr "Ustaw na 'tak' jeżeli sprawdzanie konfliktów powinno odbyć się przy rozpoczęciu nagrywania. W przypadku konfliktu, od razu zostanie wyświetlone ostrzeżenie. Ostrzeżenie jest wyświetlane jeżeli konflikt występuje w najbliższych dwóch godzinach."
+
+msgid "After each search timer update"
+msgstr "Po każdej aktualizacji serii nagrywań"
+
+msgid "Help$Set this to 'yes' if the conflict check should be performed after each search timer update."
+msgstr "Ustaw na 'tak' jeżeli konflikty mają być sprawdzane po każdej aktualizacji seryjnego nagrywania."
+
+msgid "every ... minutes"
+msgstr "Co ... minut"
+
+msgid ""
+"Help$Specify here the time interval to be used for an automatic conflict check in the background.\n"
+"('0' disables an automatic check)"
+msgstr ""
+"Interwał czasowy używany do automatycznego sprawdzania konfliktów w tle.\n"
+"('0' wyłącza automatyczne sprawdzanie)"
+
+msgid "if conflicts within next ... minutes"
+msgstr "Jeżeli konfliktuje w nadchodzących ... minutach"
+
+msgid "Help$If the next conflict will appear in the given number of minutes you can specify here a shorter check interval to get more OSD notifications about it."
+msgstr "Jeżeli następny konflikt pojawi się w ciągu podanych minut, możesz tutaj podać krótszy interwał aby uzyskać więcej ostrzeżeń na OSD dot. tego konfliktu."
+
+msgid "Avoid notification when replaying"
+msgstr "Pomiń wyświetlanie ostrzeżeń podczas odtwarzania"
+
+msgid "Help$Set this to 'yes' if the don't want to get OSD messages about conflicts if you currently replay something. Nevertheless messages will be displayed if the first upcoming conflict is within the next 2 hours."
+msgstr "Ustaw na 'tak' jeżeli nie chcesz dostawać na OSD ostrzeżeń o konfliktach podczas odtwarzania nagrania. Pomimo to ostrzeżenia zostaną wyświetlone jeżeli pierwszy z konfliktów znajduje się w najbliższych dwóch godzinach."
+
+msgid "Search timer notification"
+msgstr "E-mail o serii nagrywań"
+
+msgid "Help$Set this to 'yes' if you want to get an email notification about the search timers that where programmed automatically in the background."
+msgstr "Ustaw na 'tak' jeżeli chcesz otrzymać e-mail o zaplanowanych nagraniach, które zostały automatycznie dodane w tle."
+
+msgid "Time between mails [h]"
+msgstr "Czas pomiędzy wiadomościami e-mail (godz.)"
+
+msgid ""
+"Help$Specify how much time in [h] you would\n"
+"like to have at least between two mails.\n"
+"With '0' you get a new mail after each\n"
+"search timer update with new results."
+msgstr ""
+"Podaj liczbę godzin pomiędzy wiadomościami.\n"
+"Gdy ustawione jest '0', otrzymasz nowy e-mail\n"
+"po każdej aktualizacji konfliktów w planie nagrań."
+
+msgid "Timer conflict notification"
+msgstr "Ostrzeżenie e-mail o konfliktach w planie nagrań"
+
+msgid "Help$Set this to 'yes' if you want to get an email notification about the timer conflicts."
+msgstr "Ustaw na 'tak' jeżeli chcesz otrzymywać e-mail o konfliktach w planie nagrań."
+
+msgid "Send to"
+msgstr "Wyślij do"
+
+msgid "Help$Specify the email address where notifications should be sent to."
+msgstr "Podaj adres e-mail, na który wysłać ostrzeżenie."
+
+msgid "Mail method"
+msgstr "Metoda"
+
+msgid ""
+"Help$Specify here the method to use when sending mails.\n"
+"You can choose between\n"
+" - 'sendmail': requires a properly configured email system\n"
+" - 'SendEmail.pl': simple script for mail delivery"
+msgstr ""
+"Wybierz metodę używaną do wysyłania wiadomości e-mail.\n"
+"- 'sendmail': wymaga poprawnie skonfigurowanej skrzynki e-mail\n"
+"- 'SendEmail.pl': prosty skrypt dla dostarczenia wiadomości e-mail"
+
+msgid "--- Email account ---"
+msgstr "--- Konto e-mail ---"
+
+msgid "Email address"
+msgstr "Adres e-mail"
+
+msgid "Help$Specify the email address where notifications should be sent from."
+msgstr "Podaj adres e-mail, na który mają zostać wysłane ostrzeżenia."
+
+msgid "SMTP server"
+msgstr "Serwer SMTP"
+
+msgid "Help$Specify the SMTP server that should deliver the notifications. If it's using a port different from the default(25) append the port with \":port\"."
+msgstr "Podaj serwer SMTP, który dostarczy ostrzeżenia. Jeżeli port dostępu różni się od domyślnego (25) dodaj sufiks w postaci ':nr_portu'."
+
+msgid "Use SMTP authentication"
+msgstr "Używaj uwierzytelnienia SMTP"
+
+msgid "Help$Set this to 'yes' if your account needs authentication to send mails."
+msgstr "Ustaw na 'tak# jeżeli konto wymaga uwierzytelnienia do wysyłania wiadomości."
+
+msgid "Auth user"
+msgstr "Nazwa użytkownika"
+
+msgid "Help$Specify the auth user, if this account needs authentication for SMTP."
+msgstr "Podaj nazwę użytkownika, jeżeli podane konto wymaga uwierzytelnienia dla SMTP."
+
+msgid "Auth password"
+msgstr "Hasło"
+
+msgid "Help$Specify the auth password, if this account needs authentication for SMTP."
+msgstr "Podaj hasło, jeżeli podane konto wymaga uwierzytelnienia dla SMTP."
+
+msgid "Mail account check failed!"
+msgstr "Test konfiguracji nie powiódł się!"
+
+msgid "Button$Test"
+msgstr "Test"
+
+#, c++-format
+msgid "$ abcdefghijklmnopqrstuvwxyz0123456789-.,#~\\^$[]|()*+?{}/:%@&_"
+msgstr "$ aąbcćdeęfghijklłmnńoópqrstuvwxyzżź0123456789-.,#~\\^$[]|()*+?{}/:%@&_"
+
+msgid "Start/Stop time has changed"
+msgstr "Czas startu/zakończenia zmienił się"
+
+msgid "Title/episode has changed"
+msgstr "Tytuł/nazwa odcinka zmieniły się"
+
+msgid "No new timers were added."
+msgstr "Brak nowych pozycji w planie nagrań."
+
+msgid "No timers were modified."
+msgstr "Brak zmienionych pozycji w planie nagrań."
+
+msgid "No timers were deleted."
+msgstr "Brak usunięć pozycji w planie nagrań."
+
+msgid "No new events to announce."
+msgstr "Brak nowych audycji do ogłoszenia."
+
+msgid "This version of EPGSearch does not support this service!"
+msgstr "Ta wersja EPGSearch nie wspiera tej usługi!"
+
+msgid "EPGSearch does not exist!"
+msgstr "EPGSearch nie istnieje!"
+
+#, c-format
+msgid "%d new broadcast"
+msgstr "%d nowa audycja"
+
+msgid "Button$by channel"
+msgstr "Według kanału"
+
+msgid "Button$by time"
+msgstr "Według czasu"
+
+msgid "Button$Episode"
+msgstr "Odcinek"
+
+msgid "Button$Title"
+msgstr "Tytuł"
+
+msgid "announce details"
+msgstr "szczegóły ogłoszenia"
+
+msgid "announce again"
+msgstr "ogłoś ponownie"
+
+msgid "with next update"
+msgstr "z następną aktuailzacją"
+
+msgid "again from"
+msgstr "ponownie z"
+
+msgid "Search timer"
+msgstr "Seryjne nagrywanie"
+
+msgid "Edit blacklist"
+msgstr "Edytuj listę wykluczeń"
+
+msgid "phrase"
+msgstr "fraza"
+
+msgid "all words"
+msgstr "wszystkie słowa"
+
+msgid "at least one word"
+msgstr "przynajmniej jeden wyraz"
+
+msgid "match exactly"
+msgstr "dosłownie"
+
+msgid "regular expression"
+msgstr "wyrażenie regularne"
+
+msgid "fuzzy"
+msgstr "niewyraźne"
+
+msgid "user-defined"
+msgstr "zdefiniowane przez użytkownika"
+
+msgid "interval"
+msgstr "przedział"
+
+msgid "channel group"
+msgstr "grupa kanałów"
+
+msgid "only FTA"
+msgstr "tylko darmowe"
+
+msgid "all selected descriptors"
+msgstr "wszystkie zaznaczone deskrypcje"
+
+msgid "any selected descriptor"
+msgstr "każde zaznaczone deskrypcje"
+
+msgid "some selected descriptor per group"
+msgstr "niektóre zaznaczone deskrypcje per grupa"
+
+msgid "all categories"
+msgstr "wszystkie kategorie"
+
+msgid "all except missing categories"
+msgstr "wszystkie oprócz brakujących kategorii"
+
+msgid "at least one category"
+msgstr "przynajmniej jedna kategoria"
+
+msgid "Search term"
+msgstr "Szukany wyraz"
+
+msgid "Search mode"
+msgstr "Tryb wyszukiwania"
+
+msgid "Tolerance"
+msgstr "Tolerancja"
+
+msgid "Match case"
+msgstr "Dosłownie"
+
+msgid "Use title"
+msgstr "Użyj tytułu"
+
+msgid "Use subtitle"
+msgstr "Użyj podtytułu"
+
+msgid "Use description"
+msgstr "Użyj opisu"
+
+msgid "Use parental rating"
+msgstr "Użyj ograniczenia wiekowego"
+
+msgid "  Min. rating"
+msgstr "  Min. wiek"
+
+msgid "  Max. rating"
+msgstr "  Maks. wiek"
+
+msgid "Use content descriptors"
+msgstr "Użyj deskryptorów zawartości"
+
+msgid "  Contents matching mode"
+msgstr "  Tryb dopasowania zawartości"
+
+msgid "  Special characteristics"
+msgstr "  Specjalna charakterystyka"
+
+msgid "Use extended EPG info"
+msgstr "Użyj rozszerzonej informacji EPG"
+
+msgid "Category matching mode"
+msgstr "Tryb dopasowania kategorii"
+
+msgid "Use channel"
+msgstr "Użyj kanału"
+
+msgid "  from channel"
+msgstr "  od kanału"
+
+msgid "  to channel"
+msgstr "  do kanału"
+
+msgid "Channel group"
+msgstr "Grupa kanałów"
+
+msgid "Use time"
+msgstr "Użyj czasu"
+
+msgid "  Start after"
+msgstr "  Zaczyna się po"
+
+msgid "  Start before"
+msgstr "  Zaczyna się przed"
+
+msgid "Use duration"
+msgstr "Użyj długości"
+
+msgid "  Min. duration"
+msgstr "  Min. długość"
+
+msgid "  Max. duration"
+msgstr "  maks. długość"
+
+msgid "Use day of week"
+msgstr "Użyj dni tygodnia"
+
+msgid "Day of week"
+msgstr "Dzień tygodnia"
+
+msgid "Use global"
+msgstr "Użyj globalnych"
+
+msgid "Button$Templates"
+msgstr "Szablony"
+
+msgid "*** Invalid Channel ***"
+msgstr "*** Nieprawidłowy kanał ***"
+
+msgid "Please check channel criteria!"
+msgstr "Proszę sprawdzić kryteria kanału!"
+
+msgid "Edit$Delete blacklist?"
+msgstr "Usunąć listę wykluczeń?"
+
+msgid "Repeats"
+msgstr "Powtórki"
+
+msgid "Create search"
+msgstr "Utwórz wyszukiwanie"
+
+msgid "Search in recordings"
+msgstr "Szukaj w nagraniach"
+
+msgid "Mark as 'already recorded'?"
+msgstr "Oznaczyć jako już nagrane?"
+
+msgid "Add/Remove to/from switch list?"
+msgstr "Dodać/Usunąć do/z listy przełączeń?"
+
+msgid "Create blacklist"
+msgstr "Utwórz listę wykluczeń"
+
+msgid "EPG Commands"
+msgstr "Komendy EPG"
+
+msgid "Epgsearch: RemoteTimerModifications failed"
+msgstr "EPGSearch: modyfikacja pozycji w zdalnym planie nagrań nie powiodła się"
+
+msgid "Already running!"
+msgstr "Już uruchomione!"
+
+msgid "Add to switch list?"
+msgstr "Dodać do listy przełączeń?"
+
+msgid "Delete from switch list?"
+msgstr "Usunąć z listy przełączeń?"
+
+msgid "Button$Details"
+msgstr "Szczegóły"
+
+msgid "Button$Filter"
+msgstr "Filtr"
+
+msgid "Button$Show all"
+msgstr "Pokaż wszystkie"
+
+msgid "conflicts"
+msgstr "konflikty"
+
+msgid "no conflicts!"
+msgstr "brak konfliktów!"
+
+msgid "no important conflicts!"
+msgstr "brak istotnych konfliktów!"
+
+msgid "C"
+msgstr "C"
+
+msgid "Button$Repeats"
+msgstr "Powtórki"
+
+msgid "no check"
+msgstr "bez sprawdzenia"
+
+msgid "by channel and time"
+msgstr "po kanale i czasie"
+
+msgid "by event ID"
+msgstr "po ID audycji"
+
+msgid "Select directory"
+msgstr "Wybierz katalog"
+
+msgid "Button$Level"
+msgstr "Poziom"
+
+msgid "Event"
+msgstr "Audycja"
+
+msgid "Favorites"
+msgstr "Ulubione"
+
+msgid "Search results"
+msgstr "Rezultat wyszukania"
+
+msgid "Timer conflict! Show?"
+msgstr "Pokazać konflikty w planie nagrań?"
+
+msgid "Directory"
+msgstr "Katalog"
+
+msgid "Channel"
+msgstr "Kanał"
+
+msgid "Child lock"
+msgstr "Zabezpieczenie rodzicielskie"
+
+msgid "Record on"
+msgstr "Nagraj na"
+
+msgid "Timer check"
+msgstr "Sprawdzenie konfliktów"
+
+msgid "recording with device"
+msgstr "nagraj przy pomocy urządzenia"
+
+msgid "Button$With subtitle"
+msgstr "Z podtytułem"
+
+msgid "Button$Without subtitle"
+msgstr "Bez podtytułu"
+
+msgid "Timer has been deleted"
+msgstr "Pozycja w lanie nagrań została usunięta"
+
+msgid "Button$Extended"
+msgstr "Rozszerzone"
+
+msgid "Button$Simple"
+msgstr "Proste"
+
+msgid "Use blacklists"
+msgstr "Użyj listy wykluczeń"
+
+msgid "Edit$Search text too short - use anyway?"
+msgstr "Wyszukiwany tekst jest za krótki - użyć mimo to?"
+
+msgid "Button$Orphaned"
+msgstr "Osierocone"
+
+msgid "Button$by name"
+msgstr "Po nazwie"
+
+msgid "Button$by date"
+msgstr "Po czasie"
+
+msgid "Button$Delete all"
+msgstr "Usuń wszystko"
+
+msgid "Recordings"
+msgstr "Nagrania"
+
+msgid "Edit$Delete entry?"
+msgstr "Usunąć pozycję?"
+
+msgid "Edit$Delete all entries?"
+msgstr "Usunąć wszystkie pozycje?"
+
+msgid "Summary"
+msgstr "Podsumowanie"
+
+msgid "Auxiliary info"
+msgstr "Pomocnicza informacja"
+
+msgid "Button$Aux info"
+msgstr "Pomoc. info."
+
+msgid "Search actions"
+msgstr "Akcje szukania"
+
+msgid "Execute search"
+msgstr "Wykonaj szukanie"
+
+msgid "Use as search timer on/off"
+msgstr "Użyj jako włącznik/wyłącznik seryjnego nagrywania"
+
+msgid "Trigger search timer update"
+msgstr "Odśwież serie"
+
+msgid "Show recordings done"
+msgstr "Pokaż zakończone nagrywania"
+
+msgid "Show timers created"
+msgstr "Pokaż utworzone pozycje w planie nagrań"
+
+msgid "Create a copy"
+msgstr "Stwórz kopię"
+
+msgid "Use as template"
+msgstr "Użyj jako szablonu"
+
+msgid "Show switch list"
+msgstr "Pokaż listę przełączeń"
+
+msgid "Show blacklists"
+msgstr "Pokaż listę wykluczeń"
+
+msgid "Delete created timers?"
+msgstr "Usunąć utworzone pozycje w planie nagrań?"
+
+msgid "Timer conflict check"
+msgstr "Sprawdzanie konfliktów w planie nagrań"
+
+msgid "Disable associated timers too?"
+msgstr "Wyłączyć powiązane pozycje w planie nagrań?"
+
+msgid "Activate associated timers too?"
+msgstr "Włączyć powiązane pozycje w planie nagrań?"
+
+msgid "Search timers activated in setup."
+msgstr "Seryjne nagrywanie jest włączone."
+
+msgid "Run search timer update?"
+msgstr "Zaktualizować serię nagrywań?"
+
+msgid "Copy this entry?"
+msgstr "Skopiować tą pozycję?"
+
+msgid "Copy"
+msgstr "Kopiuj"
+
+msgid "Copy this entry to templates?"
+msgstr "Skopiować tą pozycję do szablonów?"
+
+msgid "Delete all timers created from this search?"
+msgstr "Usunąć wszystkie pozycje w planie nagrań utworzone z tego wyszukiwania?"
+
+msgid "Button$Actions"
+msgstr "Akcje"
+
+msgid "Search entries"
+msgstr "Wyszukane pozycje"
+
+msgid "active"
+msgstr "aktywne"
+
+msgid "Channels"
+msgstr "Kanały"
+
+msgid "useTime"
+msgstr "użyj czasu"
+
+msgid "lastRecording"
+msgstr "ostatnie nagranie"
+
+msgid "Edit$Delete search?"
+msgstr "Usunąć wyniki szukania?"
+
+msgid "Edit search"
+msgstr "Edycja wyszukiwania"
+
+msgid "Record"
+msgstr "Nagranie"
+
+msgid "Announce by OSD"
+msgstr "Ogłoszone przez OSD"
+
+msgid "Switch only"
+msgstr "Tylko przełączenie"
+
+msgid "Announce and switch"
+msgstr "Ogłoś i przełącz"
+
+msgid "Announce by mail"
+msgstr "Ogłoś przez e-mail"
+
+msgid "Inactive record"
+msgstr "Nieaktywne nagrywanie"
+
+msgid "only globals"
+msgstr "tylko globalne"
+
+msgid "Selection"
+msgstr "Zaznaczanie"
+
+msgid "all"
+msgstr "wszystkie"
+
+msgid "count recordings"
+msgstr "liczba nagrań"
+
+msgid "count days"
+msgstr "liczba dni"
+
+msgid "allow empty"
+msgstr "Zezwalaj na puste"
+
+msgid "same day"
+msgstr "ten sam dzień"
+
+msgid "same week"
+msgstr "ten sam tydzień"
+
+msgid "same month"
+msgstr "ten sam miesiąc"
+
+msgid "Template name"
+msgstr "Nazwa szablonu"
+
+msgid "Help$Specify the name of the template."
+msgstr "Podaj nazwę szablonu."
+
+msgid "Help$Specify here the term to search for."
+msgstr "Podaj tutaj wyszukiwane słowo."
+
+msgid ""
+"Help$The following search modes exist:\n"
+"\n"
+"- phrase: searches for sub terms\n"
+"- all words: all single words must appear\n"
+"- at least one word: at least one single word must appear\n"
+"- match exactly: must match exactly\n"
+"- regular expression: match a regular expression\n"
+"- fuzzy searching: searches approximately"
+msgstr ""
+"Istnieją następujące tryby wyszukiania:\n"
+"\n"
+"- fraza: szukanie pasujących słów\n"
+"- wszystkie słowa: wszystkie słowa obecne\n"
+"- przynajmniej jedno słowo: wystarczy jedno obecne słowo\n"
+"- dosłownie: musi być dosłowne\n"
+"- wyrażenie regularne: dopasuj wg wyrażenia\n"
+"- niewyraźnie: przybliżone wyszukiwanie"
+
+msgid "Help$This sets the tolerance of fuzzy searching. The value represents the allowed errors."
+msgstr "Tolerancja niewyraźnego wyszukiwania. Wartość oznacza tolerancję błędów."
+
+msgid "Help$Set this to 'yes' if your search should match the case."
+msgstr "Ustaw na 'tak' jeżeli wyszukiwanie ma rozróżniać wielkość liter."
+
+msgid "Help$Set this to 'yes' if you like to search in the title of an event."
+msgstr "Ustaw na 'tak' jeżeli chcesz przeszukać w tytułach audycji."
+
+msgid "Help$Set this to 'yes' if you like to search in the episode of an event."
+msgstr "Ustaw na 'tak' jeżeli chcesz przeszukać w odcinkach audycji."
+
+msgid "Help$Set this to 'yes' if you like to search in the summary of an event."
+msgstr "Ustaw na 'tak' jeżeli chcesz przeszukać w podsumowaniu audycji."
+
+msgid "Help$Set this to 'yes' if you like to consider the parental rating of an event."
+msgstr "Ustaw na 'tak' jeżeli chcesz przeszukać w oznaczeniu ograniczenia rodzicielskiego audycji."
+
+msgid "Help$Set this to 'yes' if you want to search the contents by a descriptor."
+msgstr "Ustaw na 'tak' jeżeli chcesz przeszukać w zawartości deskryptoru."
+
+msgid "Help$The summary of an event, can contain additional information like 'Genre', 'Category', 'Year',... called 'EPG categories' within EPGSearch. External EPG providers often deliver this information. This allows refining a search and other nice things, like searching for the 'tip of the day'. To use it set this to 'yes'."
+msgstr "Podsumowanie audycji może zawierać dodatkową informację w postaci 'Gatunek', 'Kategoria', 'Rok', ... nazwane 'Kategorie EPG' w EPGSearch. Zewnętrzni dostawcy EPG często dostarczają takie informacje. Pozwalają one na doprecyzowanie wyszukiwania oraz inne przydatne rzeczy, jak szukanie 'polecane na dzisiaj'. Ustaw na 'tak' jeżeli chcesz z tego korzystać."
+
+msgid "Help$By default, all selected categories must be present in an event's summary and match the specified values for the event to be included in search results. This option allows including events with missing or just some matching categories. But handle this with care to avoid a huge amount of results."
+msgstr "Domyślnie, wszystkie zaznaczone kategorie, muszą być obecne w podsumowaniu audycji i pasować do podanych wartości, aby audycja była uwzględniona w wynikach wyszukiwania. Ta opcja pozwala włączyć audycje z brakującymi albo niektórymi pasującymi kategoriami. Uwaga, ta opcja może wygenerować dużą ilość wyników, korzystaj z niej umiejętnie."
+
+msgid "Help$The file 'epgsearchcats.conf' specifies the search mode for this entry. One can search by text or by value. You can also edit a list of predefined values in this file that can be selected here."
+msgstr "Dla tej pozycji plik 'epgsearchcats.conf' określa tryb wyszukiwania. Można szukać za pomocą tekstu albo wartości. Można także edytować listę wartości w tym pliku, które można wybrać w tym miejscu."
+
+msgid "Use in favorites menu"
+msgstr "Użyj w liście ulubionych"
+
+msgid "Result menu layout"
+msgstr "Wygląd listy rezultatów"
+
+msgid "Use as search timer"
+msgstr "Użyj w serii nagrywań"
+
+msgid "Action"
+msgstr "Akcja"
+
+msgid "Switch ... minutes before start"
+msgstr "Przełącz ... minut przed rozpoczęciem"
+
+msgid "Unmute sound"
+msgstr "Włącz dźwięk"
+
+msgid "Ask ... minutes before start"
+msgstr "Zapytaj ... minut przed rozpoczęciem"
+
+msgid "  Series recording"
+msgstr "  Nagrywanie seryjne"
+
+msgid "Delete recordings after ... days"
+msgstr "Usuń nagrania po ... dniach"
+
+msgid "Keep ... recordings"
+msgstr "Zachowaj ... nagrań"
+
+msgid "Pause when ... recordings exist"
+msgstr "Wstrzymaj kiedy ... nagrań istnieje"
+
+msgid "Avoid repeats"
+msgstr "Unikaj powtórek"
+
+msgid "Allowed repeats"
+msgstr "Pozwalaj na powtórki"
+
+msgid "Only repeats within ... days"
+msgstr "Powtórki tylko w ciągu ... dni"
+
+msgid "Compare title"
+msgstr "Porównaj tytuł"
+
+msgid "Compare subtitle"
+msgstr "Porównaj podtutuł"
+
+msgid "Compare summary"
+msgstr "Porównaj podsumowanie"
+
+msgid "Min. match in %"
+msgstr "Min. dopasowanie w %"
+
+msgid "Compare date"
+msgstr "Porównaj datę"
+
+msgid "Compare categories"
+msgstr "Porównaj kategorię"
+
+msgid "VPS"
+msgstr ""
+
+msgid "Auto delete"
+msgstr "Auto-usunięcie"
+
+msgid "after ... recordings"
+msgstr "po ... nagrań"
+
+msgid "after ... days after first rec."
+msgstr "po ... dni po pierwszym nagraniu"
+
+msgid "Edit user-defined days of week"
+msgstr "Edytuj zdefiniowane przez użytkownika dni tygodnia"
+
+msgid "Compare"
+msgstr "Porównaj"
+
+msgid "Select blacklists"
+msgstr "Zaznacz listy wykluczeń"
+
+msgid "Values for EPG category"
+msgstr "Wartości dla kategorii EPG"
+
+msgid "Button$Apply"
+msgstr "Zastosuj"
+
+msgid "less"
+msgstr "mniej"
+
+msgid "less or equal"
+msgstr "mniej albo równe"
+
+msgid "greater"
+msgstr "więcej"
+
+msgid "greater or equal"
+msgstr "więcej albo równe"
+
+msgid "equal"
+msgstr "równe"
+
+msgid "not equal"
+msgstr "różne"
+
+msgid "Activation of search timer"
+msgstr "Aktywacja serii nagrywań"
+
+msgid "First day"
+msgstr "Pierwszy dzień"
+
+msgid "Last day"
+msgstr "Ostatni dzień"
+
+msgid "Button$all channels"
+msgstr "Wszystkie kanały"
+
+msgid "Button$only FTA"
+msgstr "Tylko darmowe"
+
+msgid "Button$Timer preview"
+msgstr "Podgląd nagrania"
+
+msgid "Blacklist results"
+msgstr "Wyniki listy wykluczeń"
+
+msgid "found recordings"
+msgstr "nagrań"
+
+msgid "Error while accessing recording!"
+msgstr "Błąd przy dostępie do nagrań!"
+
+msgid "Button$Default"
+msgstr "Domyślne"
+
+msgid "Edit$Delete template?"
+msgstr "Usunąć szablon?"
+
+msgid "Overwrite existing entries?"
+msgstr "Nadpisać istniejące pozycje?"
+
+msgid "Edit entry"
+msgstr "Edytuj pozycję"
+
+msgid "Switch"
+msgstr "Przełącz"
+
+msgid "Announce only"
+msgstr "Ogłoś tylko"
+
+msgid "Announce ... minutes before start"
+msgstr "Ogłoś na ... minut przed rozpoczęciem"
+
+msgid "action at"
+msgstr "akcja przy"
+
+msgid "Switch list"
+msgstr "Lista przełączeń"
+
+msgid "Edit template"
+msgstr "Edytuj szablon"
+
+msgid "Timers"
+msgstr "Plan nagrań"
+
+msgid ">>> no info! <<<"
+msgstr ">>> brak informacji! <<<"
+
+msgid "Overview"
+msgstr "Przegląd"
+
+msgid "Button$Favorites"
+msgstr "Ulubione"
+
+msgid "Quick search for broadcasts"
+msgstr "Szybkie wyszukiwanie audycji"
+
+msgid "Quick search"
+msgstr "Szybkie wyszukiwanie"
+
+msgid "Show in main menu"
+msgstr "Pokaż w głównym menu"
+
+#, c-format
+msgid "%d new broadcast(s) found! Show them?"
+msgstr "Znaleziono %d nowych audycji! Pokazać je?"
+
+msgid "Search timer update done!"
+msgstr "Aktualizacja serii nagrywań wykonana!"
+
+#, c-format
+msgid "small EPG content on:%s"
+msgstr "mała zawartość EPG w: %s"
+
+msgid "VDR EPG check warning"
+msgstr "Ostrzeżenie ze sprawdzenia EPG przez VDR"
+
+#, c-format
+msgid "Switch to (%d) '%s'?"
+msgstr "Przełączyć na (%d) '%s'?"
+
+msgid "Programming timer failed!"
+msgstr "Zaprogramowanie pozycji w planie nagrań nie powiodło się!"
+
+#, c-format
+msgid "in %02ldd"
+msgstr "za %02ldd"
+
+#, c-format
+msgid "%02ldd"
+msgstr "%02ldd"
+
+#, c-format
+msgid "in %02ldh"
+msgstr "za %02ldh"
+
+#, c-format
+msgid "%02ldh"
+msgstr "%02ldh"
+
+#, c-format
+msgid "in %02ldm"
+msgstr "za %02ldm"
+
+#, c-format
+msgid "%02ldm"
+msgstr "%02ldm"

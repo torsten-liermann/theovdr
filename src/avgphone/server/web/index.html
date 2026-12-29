@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0D1B26">
+  <title>{{BRAND_NAME_VERSION}} · Fernbedienung</title>
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 28 20" fill="none" aria-hidden="true">
+        <path d="M1 11h5l3-8 4 14 4-10 3 4h7" stroke="#C0EE69" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span title="{{BRAND_SUBTITLE}}">{{BRAND_NAME_VERSION}} · Fernbedienung</span>
+    </div>
+    <div class="topbar-right">
+      <a class="pill" href="/tv">Webplayer &amp; Programm</a>
+      <span id="pairBadge" class="pill">Nicht gekoppelt</span>
+    </div>
+  </header>
+
+  <main class="remote-shell">
+    <div id="rcBanner" class="banner" hidden></div>
+
+    <section id="pairCard" class="card">
+      <h3>Gerät koppeln</h3>
+      <p class="row-sub">Für Fernsehen im Browser (<a href="/tv">/tv</a>) ist keine Kopplung nötig. Zum Steuern der Box und für Änderungen bitte den 6-stelligen Code vom Fernseher eingeben oder den QR-Code scannen.</p>
+      <div class="form-grid">
+        <div class="field">
+          <label for="pinInput">6-stelliger Kopplungscode</label>
+          <input id="pinInput" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="123456">
+        </div>
+      </div>
+      <div class="row-actions">
+        <button id="pairSubmit" type="button" class="primary">Koppeln</button>
+        <button id="showOnTvBtn" type="button">Code am TV anzeigen</button>
+      </div>
+    </section>
+
+    <section id="remotePad" hidden>
+      <div class="card">
+        <div class="row-item mb-8">
+          <div class="row-info">
+            <div class="row-title" id="curChannel">Aktueller Sender</div>
+            <div class="row-sub" id="vdrHint">VDR verbunden</div>
+          </div>
+          <button id="unpairBtn" type="button">Trennen</button>
+        </div>
+
+        <div class="rc-palette" aria-label="Farbtasten">
+          <button type="button" data-key="Red" aria-label="Rot"><span class="dot red"></span></button>
+          <button type="button" data-key="Green" aria-label="Grün"><span class="dot green"></span></button>
+          <button type="button" data-key="Yellow" aria-label="Gelb"><span class="dot yellow"></span></button>
+          <button type="button" data-key="Blue" aria-label="Blau"><span class="dot blue"></span></button>
+        </div>
+
+        <div class="rc-row-4">
+          <button type="button" data-key="Menu">Menü</button>
+          <button type="button" data-key="Schedule">Programm</button>
+          <button type="button" data-key="Channels">Sender</button>
+          <button type="button" data-key="Recordings">Archiv</button>
+        </div>
+
+        <div class="rc-dpad" aria-label="Steuerkreuz">
+          <button type="button" data-key="Back">Zurück</button>
+          <button type="button" data-key="Up" aria-label="Hoch">▲</button>
+          <button type="button" data-key="Info">Info</button>
+          <button type="button" data-key="Left" aria-label="Links">◀</button>
+          <button type="button" data-key="Ok" class="primary">OK</button>
+          <button type="button" data-key="Right" aria-label="Rechts">▶</button>
+          <button type="button" data-key="Timers">Timer</button>
+          <button type="button" data-key="Down" aria-label="Runter">▼</button>
+          <button type="button" data-key="Setup">Setup</button>
+        </div>
+
+        <div class="rc-row-3">
+          <button type="button" data-vol="-" aria-label="Leiser">Ton −</button>
+          <button type="button" data-vol="mute">Stumm</button>
+          <button type="button" data-vol="+" aria-label="Lauter">Ton +</button>
+        </div>
+
+        <div class="rc-row-3">
+          <button type="button" data-key="Channel-">P −</button>
+          <button type="button" data-key="PrevChannel">Zurück</button>
+          <button type="button" data-key="Channel+">P +</button>
+        </div>
+
+        <div class="rc-row-5">
+          <button type="button" data-key="FastRew" aria-label="Rücklauf">◀◀</button>
+          <button type="button" data-key="Play" aria-label="Wiedergabe">▶</button>
+          <button type="button" data-key="Pause" aria-label="Pause">Ⅱ</button>
+          <button type="button" data-key="Stop" aria-label="Stopp">■</button>
+          <button type="button" data-key="FastFwd" aria-label="Vorlauf">▶▶</button>
+        </div>
+
+        <div class="rc-row-3">
+          <button type="button" data-key="Record" class="danger">● Rec</button>
+          <button type="button" data-key="Audio">Tonspur</button>
+          <button type="button" data-key="Subtitles">Untertitel</button>
+        </div>
+
+        <details class="mt-10">
+          <summary class="rc-summary">Ziffernblock (0–9)</summary>
+          <div class="rc-row-3 rc-digits">
+            <button type="button" data-key="1">1</button>
+            <button type="button" data-key="2">2</button>
+            <button type="button" data-key="3">3</button>
+            <button type="button" data-key="4">4</button>
+            <button type="button" data-key="5">5</button>
+            <button type="button" data-key="6">6</button>
+            <button type="button" data-key="7">7</button>
+            <button type="button" data-key="8">8</button>
+            <button type="button" data-key="9">9</button>
+            <button type="button" data-key="Power" class="danger">Aus</button>
+            <button type="button" data-key="0">0</button>
+            <button type="button" data-key="Commands">Befehle</button>
+          </div>
+        </details>
+
+        <details id="shareQr" class="mt-8">
+          <summary class="rc-summary">Weiteres Handy per QR-Code koppeln</summary>
+          <div class="qr-box">
+            <img id="qrImg" alt="Kopplungs-QR-Code">
+            <button id="refreshQrBtn" type="button">Neuen QR-Code erzeugen</button>
+          </div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <script src="/remote.js"></script>
+</body>
+</html>

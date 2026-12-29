@@ -1,0 +1,297 @@
+#!/bin/sh
+# Alleiniger Supervisor für VDR 2.8.4 (ReelBox AVG II).
+# Hält /run/vdr/vdr-run.lock (FD 9), übernimmt nach Ausfall einen laufenden VDR
+# über /run/vdr/vdr.lock, überwacht main.beat (60 s normal, 120 s bei Aufnahme)
+# und beendet VDR nie, solange der Aufnahmethread (rec.beat) nachweislich schreibt.
+set -u
+
+export TZ="CET-1CEST,M3.5.0/2,M10.5.0/3"
+export LANG="de_DE.UTF-8"
+export LC_ALL="de_DE.UTF-8"
+export LOCPATH="/usr/lib/locale"
+export GCONV_PATH="/usr/lib/gconv"
+export FONTCONFIG_FILE="/etc/fonts.conf"
+export HDSHM_LOCK_FILE="/run/vdr/hdshm.lock"
+export EHD_CTL_BIN="/usr/bin/ehd-ctl"
+export EHD_FW_PATH="/fw/karte.bin"
+if [ "${EHD_DIAG_FW:-0}" = "1" ] || [ -f /run/ehd.diag ] || grep -qw 'avg\.ehd_diag=1' /proc/cmdline 2>/dev/null; then
+    if [ -r /run/karte-diag.bin ]; then
+        export EHD_FW_PATH="/run/karte-diag.bin"
+    elif [ -r /fw/karte-diag.bin ]; then
+        export EHD_FW_PATH="/fw/karte-diag.bin"
+    fi
+fi
+export VDR_LOCK_FILE="/run/vdr/vdr.lock"
+export VDR_MAIN_HEARTBEAT="/run/vdr/main.beat"
+export VDR_REC_HEARTBEAT="/run/vdr/rec.beat"
+export VDR_RC_FILE="/run/vdr/vdr.rc"
+export VDR_TIME_CONFIRMED_FILE="/run/time.confirmed"
+
+mkdir -p /run/vdr /run/log
+if [ "${1:-}" != "--locked" ]; then
+    exec /usr/bin/avg-lock --fd 9 /run/vdr/vdr-run.lock /usr/bin/vdr-run --locked "$@"
+fi
+shift
+
+STOP=0
+VDR_PID=""
+rm -f /run/vdr/vdr.stopped
+
+NOW_S=0
+update_mono_sec() {
+    IFS= read -r _up _ </proc/uptime 2>/dev/null || _up="0"
+    NOW_S=${_up%%.*}
+    case "$NOW_S" in ''|*[!0-9]*) NOW_S=0 ;; esac
+}
+mono_sec() {
+    update_mono_sec
+    printf '%s\n' "$NOW_S"
+}
+alive() {
+    [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null || return 1
+    IFS= read -r _st <"/proc/$1/stat" 2>/dev/null || return 1
+    _st=${_st##*) }
+    case "$_st" in Z*) return 1 ;; esac
+    return 0
+}
+stamp() {
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+    msg="[$up] vdr-run: $*"
+    printf '%s\n' "$msg"
+    printf '%s\n' "$msg" >>/run/log/boot.log 2>/dev/null || :
+    logger -t vdr-run "$*" 2>/dev/null || :
+}
+on_stop() {
+    STOP=1
+    alive "$VDR_PID" && kill -TERM "$VDR_PID" 2>/dev/null || :
+}
+trap on_stop TERM INT
+
+VDR_HANG_SEC=${VDR_HANG_SEC:-60}
+VDR_HANG_REC_SEC=${VDR_HANG_REC_SEC:-120}
+VDR_REC_WRITE_SEC=${VDR_REC_WRITE_SEC:-10}
+VDR_CHARTAB=${VDR_CHARSET_OVERRIDE:-}
+if [ -r /proc/cmdline ]; then
+    cmdline=" $(cat /proc/cmdline 2>/dev/null) "
+    v=$(printf '%s' "$cmdline" | sed -n 's/.* avg\.vdr_hang=\([0-9][0-9]*\).*/\1/p')
+    [ -n "$v" ] && [ "$v" -ge 3 ] && VDR_HANG_SEC="$v"
+    v=$(printf '%s' "$cmdline" | sed -n 's/.* avg\.vdr_hang_rec=\([0-9][0-9]*\).*/\1/p')
+    [ -n "$v" ] && [ "$v" -ge 5 ] && VDR_HANG_REC_SEC="$v"
+    v=$(printf '%s' "$cmdline" | sed -n 's/.* avg\.chartab=\([A-Za-z0-9._-][A-Za-z0-9._-]*\).*/\1/p')
+    [ -n "$v" ] && VDR_CHARTAB="$v"
+fi
+
+[ -r /run/mock_ehd.env ] && . /run/mock_ehd.env
+USER_FLIGHTREC_DIR="${EHD_FLIGHTREC_DIR:-}"
+printf '%s\n' "$$" >/run/vdr/vdr-run.pid
+
+has_active_recording() {
+    for rf in /run/avgpanel/recordings/*; do [ -f "$rf" ] && return 0; done
+    return 1
+}
+
+restarts=0
+while [ "$STOP" = "0" ]; do
+    if [ -f /run/vdr.shutdown ]; then
+        stamp "Shutdown aktiv (/run/vdr.shutdown), kein weiterer VDR-Start"
+        : >/run/vdr/vdr.stopped
+        break
+    fi
+
+    adopted=0
+    if /usr/bin/avg-lock --is-locked "$VDR_LOCK_FILE"; then
+        VDR_PID=$(cat "$VDR_LOCK_FILE" 2>/dev/null || :)
+        case "$VDR_PID" in ''|*[!0-9]*) VDR_PID="" ;; esac
+        if alive "$VDR_PID"; then
+            adopted=1
+            printf '%s\n' "$VDR_PID" >/run/vdr/vdr.pid
+            launch_s=$(mono_sec)
+            stamp "Uebernehme laufenden VDR (PID $VDR_PID) ueber $VDR_LOCK_FILE"
+        else
+            sleep 0.2 2>/dev/null || sleep 1
+            continue
+        fi
+    else
+        CFG_DIR=$(cat /run/vdr.cfg_dir 2>/dev/null || echo "/run/vdr/cfg")
+        VIDEO_DIR=$(cat /run/vdr.video_dir 2>/dev/null || echo "/run/vdr/video")
+        STORAGE_MODE=$(cat /run/storage.mode 2>/dev/null || echo "ram-fallback")
+        if [ -n "$USER_FLIGHTREC_DIR" ]; then
+            FLIGHTREC_DIR="$USER_FLIGHTREC_DIR"
+        elif [ "$STORAGE_MODE" = "hdd" ] && [ "$CFG_DIR" = "/aufnahme/vdr" ] && grep -q ' /aufnahme ext4 rw,' /proc/mounts 2>/dev/null; then
+            FLIGHTREC_DIR="/aufnahme/vdr/protokoll/stillstand"
+        else
+            FLIGHTREC_DIR="/run/stillstand"
+        fi
+        mkdir -p "$CFG_DIR" "$VIDEO_DIR" "$FLIGHTREC_DIR" /run/vdr/cache /run/vdr-vtx /run/log
+        [ -x /usr/bin/avg-stillstand-prune ] && /usr/bin/avg-stillstand-prune "$FLIGHTREC_DIR" >/dev/null 2>&1 || :
+        export EHD_FLIGHTREC_DIR="$FLIGHTREC_DIR"
+        export EHD_FLIGHTREC_MB="${EHD_FLIGHTREC_MB:-31}"
+        export EHD_FLIGHTREC_MAX_FILES="${EHD_FLIGHTREC_MAX_FILES:-3}"
+        printf '%s\n' "$CFG_DIR" >/run/vdr.active_cfg_dir.tmp.$$ && mv -f /run/vdr.active_cfg_dir.tmp.$$ /run/vdr.active_cfg_dir || :
+        printf '%s\n' "$VIDEO_DIR" >/run/vdr.active_video_dir.tmp.$$ && mv -f /run/vdr.active_video_dir.tmp.$$ /run/vdr.active_video_dir || :
+        /usr/bin/vdr-reccmd reset || :
+        VDR_CFG_DIR="$CFG_DIR" /usr/bin/avg-timesync || :
+        if [ -f /run/log/vdr.out ] && [ "$(stat -c %s /run/log/vdr.out 2>/dev/null || echo 0)" -gt 65536 ]; then
+            tail -c 32768 /run/log/vdr.out >/run/log/vdr.out.tmp 2>/dev/null && mv -f /run/log/vdr.out.tmp /run/log/vdr.out || :
+        fi
+        nc_nic=$(cat /run/net.nc 2>/dev/null || :)
+        if [ -n "$nc_nic" ] && [ -d "/sys/class/net/$nc_nic" ]; then
+            mcli_arg="mcli --ifname $nc_nic --mld-reporter-disable --sock-path /run/vdr/mcli.sock"
+        else
+            mcli_arg="mcli --ifname none --mld-reporter-disable --sock-path /run/vdr/mcli.sock"
+        fi
+        rm -f "$VDR_MAIN_HEARTBEAT" "$VDR_REC_HEARTBEAT" "$VDR_RC_FILE"
+        launch_s=$(mono_sec)
+        restarts=$((restarts + 1))
+        net_only=0
+        if [ -r /run/avg.network_only ] && [ "$(cat /run/avg.network_only 2>/dev/null)" = "1" ]; then
+            net_only=1
+        fi
+        if [ "$net_only" = "1" ]; then
+            stamp "Start #$restarts (Nur-Netzwerk/headless, cfg=$CFG_DIR video=$VIDEO_DIR mcli='$mcli_arg', Ortszeit=$(date '+%H:%M:%S %Z'), Haenger=${VDR_HANG_SEC}s/${VDR_HANG_REC_SEC}s${VDR_CHARTAB:+, chartab=$VDR_CHARTAB})"
+            /usr/bin/vdr -D- --no-kbd \
+                --lirc=/run/avgpanel/lircd \
+                -s /usr/bin/vdr-shutdown \
+                -r /usr/bin/vdr-reccmd \
+                -v "$VIDEO_DIR" \
+                -c "$CFG_DIR" \
+                --cachedir=/run/vdr/cache \
+                --resdir="$CFG_DIR" \
+                --localedir=/usr/share/locale \
+                ${VDR_CHARTAB:+--chartab="$VDR_CHARTAB"} \
+                -E "$CFG_DIR/epg.data" \
+                -l 3 -p 26419 -L /usr/lib/vdr \
+                -P "$mcli_arg" \
+                -P skinavg -P tvguide -P avgweb -P avgsetup -P epgsearch \
+                -P "osdteletext --directory=/run/vdr-vtx --max-cache=16 --cache-system=packed" \
+                -P femon -P streamdev-server \
+                ${VDR_EXTRA_ARGS:-} \
+                9>&- >>/run/log/vdr.out 2>&1 &
+        else
+            stamp "Start #$restarts (cfg=$CFG_DIR video=$VIDEO_DIR flightrec=$FLIGHTREC_DIR/${EHD_FLIGHTREC_MB}MiB mcli='$mcli_arg', Ortszeit=$(date '+%H:%M:%S %Z'), Haenger=${VDR_HANG_SEC}s/${VDR_HANG_REC_SEC}s${VDR_CHARTAB:+, chartab=$VDR_CHARTAB})"
+            /usr/bin/vdr -D- --no-kbd \
+                --lirc=/run/avgpanel/lircd \
+                -s /usr/bin/vdr-shutdown \
+                -r /usr/bin/vdr-reccmd \
+                -v "$VIDEO_DIR" \
+                -c "$CFG_DIR" \
+                --cachedir=/run/vdr/cache \
+                --resdir="$CFG_DIR" \
+                --localedir=/usr/share/locale \
+                ${VDR_CHARTAB:+--chartab="$VDR_CHARTAB"} \
+                -E "$CFG_DIR/epg.data" \
+                -l 3 -p 26419 -L /usr/lib/vdr \
+                -P "reelbox --truecolor 1" \
+                -P "$mcli_arg" \
+                -P skinavg -P tvguide -P avgweb -P avgsetup -P epgsearch \
+                -P "osdteletext --directory=/run/vdr-vtx --max-cache=16 --cache-system=packed" \
+                -P femon -P streamdev-server \
+                ${VDR_EXTRA_ARGS:-} \
+                9>&- >>/run/log/vdr.out 2>&1 &
+        fi
+        VDR_PID=$!
+        printf '%s\n' "$VDR_PID" >/run/vdr/vdr.pid
+    fi
+
+    hung_restart=0
+    loop_sleep=2
+    [ "$VDR_HANG_SEC" -lt 10 ] && loop_sleep=1
+    while alive "$VDR_PID"; do
+        [ "$adopted" = "1" ] && ! /usr/bin/avg-lock --is-locked "$VDR_LOCK_FILE" && break
+        [ "$STOP" = "1" ] || [ -f /run/vdr.shutdown ] && break
+
+        update_mono_sec
+        now_s="$NOW_S"
+        beat_s="$launch_s"
+        beat_rec=0
+        if [ -r "$VDR_MAIN_HEARTBEAT" ]; then
+            read -r b_ts b_rec <"$VDR_MAIN_HEARTBEAT" 2>/dev/null || :
+            case "${b_ts:-}" in ''|*[!0-9]*) ;; *) beat_s="$b_ts" ;; esac
+            [ "${b_rec:-0}" = "1" ] && beat_rec=1
+        fi
+        [ "$beat_rec" = "0" ] && has_active_recording && beat_rec=1
+
+        rec_writing=0
+        if [ -r "$VDR_REC_HEARTBEAT" ]; then
+            read -r r_ts <"$VDR_REC_HEARTBEAT" 2>/dev/null || :
+            case "${r_ts:-}" in ''|*[!0-9]*) ;; *)
+                [ $((now_s - r_ts)) -lt "$VDR_REC_WRITE_SEC" ] && rec_writing=1 ;;
+            esac
+        fi
+
+        limit="$VDR_HANG_SEC"
+        [ "$beat_rec" = "1" ] && limit="$VDR_HANG_REC_SEC"
+        age=$((now_s - beat_s))
+        if [ "$age" -ge "$limit" ]; then
+            if [ "$beat_rec" = "1" ] && [ "$rec_writing" = "1" ]; then
+                sleep 1
+                continue
+            fi
+            stamp "VDR-Hauptthread reagiert seit ${age}s nicht (Grenze ${limit}s, Aufnahme=${beat_rec}) – geordneter Neustart"
+            hung_restart=1
+            kill -TERM "$VDR_PID" 2>/dev/null || :
+            w_end=$(( $(mono_sec) + 5 ))
+            while alive "$VDR_PID" && [ "$(mono_sec)" -lt "$w_end" ]; do
+                sleep 0.2 2>/dev/null || sleep 1
+            done
+            if alive "$VDR_PID"; then
+                stamp "VDR (PID $VDR_PID) reagiert nicht auf SIGTERM -> SIGKILL"
+                kill -KILL "$VDR_PID" 2>/dev/null || :
+            fi
+            break
+        fi
+        sleep "$loop_sleep"
+    done
+
+    rc=0
+    if [ "$adopted" = "0" ]; then
+        wait "$VDR_PID" || rc=$?
+    else
+        w_end=$(( $(mono_sec) + 2 ))
+        while /usr/bin/avg-lock --is-locked "$VDR_LOCK_FILE" && [ "$(mono_sec)" -lt "$w_end" ]; do
+            sleep 0.1 2>/dev/null || sleep 1
+        done
+        rc=137
+        if [ -r "$VDR_RC_FILE" ]; then
+            read -r r_pid r_code <"$VDR_RC_FILE" 2>/dev/null || :
+            if [ "${r_pid:-}" = "$VDR_PID" ]; then
+                case "${r_code:-}" in ''|*[!0-9]*) ;; *) rc="$r_code" ;; esac
+            fi
+        fi
+    fi
+    [ "$(cat /run/vdr/vdr.pid 2>/dev/null || :)" = "$VDR_PID" ] && rm -f /run/vdr/vdr.pid
+    VDR_PID=""
+
+    if [ "$STOP" = "1" ] || [ -f /run/vdr.shutdown ]; then
+        stamp "Beendet auf Anforderung (rc=$rc)"
+        : >/run/vdr/vdr.stopped
+        break
+    fi
+    if [ "$hung_restart" = "1" ]; then
+        stamp "VDR nach Haenger beendet (rc=$rc), starte in 1 s neu"
+        sleep 1
+        continue
+    fi
+    if [ -f /run/vdr.restart_requested ]; then
+        rm -f /run/vdr.restart_requested
+        w_rst=0
+        while [ -f /run/vdr.resetting ] && [ "$w_rst" -lt 120 ]; do
+            usleep 250000 2>/dev/null || sleep 1
+            w_rst=$((w_rst + 1))
+        done
+        stamp "Geordneter VDR-Neustart nach Zuruecksetzen (rc=$rc)"
+        sleep 1
+        continue
+    fi
+    stamp "VDR beendet mit rc=$rc (Start #$restarts)"
+    if [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]; then
+        stamp "Regulaeres Ende (rc=$rc), kein automatischer Neustart"
+        : >/run/vdr/vdr.stopped
+        break
+    fi
+    stamp "Absturz erkannt (rc=$rc), starte VDR in 1 s neu"
+    sleep 1
+done
+
+rm -f /run/vdr/vdr-run.pid
+exit 0

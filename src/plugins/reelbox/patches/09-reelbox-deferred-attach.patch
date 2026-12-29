@@ -1,0 +1,248 @@
+diff -ruN p09_a/HdCommChannel.c p09_b/HdCommChannel.c
+--- p09_a/HdCommChannel.c	2026-12-27 07:56:21.809378588 +0100
++++ p09_b/HdCommChannel.c	2026-12-27 07:56:21.913378444 +0100
+@@ -91,6 +91,22 @@
+             pthread_mutex_unlock(&g_statMutex);
+         }
+ 
++        bool IsExternalBootInProgress() NO_THROW
++        {
++            const char *p = getenv("EHD_BOOTING_FILE");
++            if (!p || !*p)
++                p = "/run/ehd.booting";
++            return access(p, F_OK) == 0;
++        }
++
++        void BeginDeferredAttach() NO_THROW
++        {
++            g_shuttingDown.store(false, std::memory_order_release);
++            g_cardState.store(CARD_ATTACHING, std::memory_order_release);
++            set_last_stage("parallelstart");
++            isyslog_rb("eHD bootet noch – VDR startet parallel und haengt Karte spaeter an\n");
++        }
++
+         ShmReadGuard::ShmReadGuard() NO_THROW { pthread_rwlock_rdlock(&g_shmRwLock); }
+         ShmReadGuard::~ShmReadGuard() NO_THROW { pthread_rwlock_unlock(&g_shmRwLock); }
+ 
+@@ -938,6 +954,71 @@
+             return true;
+         }
+ 
++        static bool TryAttachReadyCard()
++        {
++            if (IsShuttingDown() || IsExternalBootInProgress() || !hdshm_pci_present())
++                return false;
++            if (hdshm_bar1_use_lock(1) != 0)
++                return false;
++            if (::hd_init(0) != 0) {
++                (void)hdshm_bar1_use_lock(0);
++                return false;
++            }
++
++            hdshm_area_t *newHdaArea = ::hd_get_area(HDID_HDA);
++            if (!newHdaArea) {
++                ::hd_deinit(0);
++                (void)hdshm_bar1_use_lock(0);
++                return false;
++            }
++
++            volatile hd_data_t *newHda = (volatile hd_data_t *)newHdaArea->mapped;
++            if (!newHda || newHda->hdc_running != 1 || newHda->hdp_running != 1 ||
++                newHda->hd_shutdown || newHda->hdp_terminate) {
++                hd_free_area(newHdaArea);
++                ::hd_deinit(0);
++                (void)hdshm_bar1_use_lock(0);
++                return false;
++            }
++
++            hd_channel_t *newStream = OpenDetachedChannel(HDCH_STREAM1, 1500);
++            hd_channel_t *newOsd = newStream ? OpenDetachedChannel(HDCH_OSD, 1500) : NULL;
++            bool readsOk = (newStream && newOsd) &&
++                           VerifyPlayerReadsData(newStream, newHda, EHD_T_PLAYER_PROBE_MS);
++            if (!readsOk) {
++                if (newStream) hd_channel_close(newStream);
++                if (newOsd) hd_channel_close(newOsd);
++                hd_free_area(newHdaArea);
++                ::hd_deinit(0);
++                (void)hdshm_bar1_use_lock(0);
++                return false;
++            }
++
++            pthread_mutex_lock(&g_statMutex);
++            void (*remapCb)() = g_fbRemapCb;
++            pthread_mutex_unlock(&g_statMutex);
++
++            pthread_rwlock_wrlock(&g_shmRwLock);
++            hdshm_area_t *oldHdaArea = hdaArea;
++            hdaArea = newHdaArea;
++            hda = newHda;
++            hd_channel_t *p1 = chStream1.SwapHandle(newStream);
++            hd_channel_t *p2 = chOsd.SwapHandle(newOsd);
++            ApplyHardwareConfigLocked();
++            pthread_rwlock_unlock(&g_shmRwLock);
++            if (p1) hd_channel_close(p1);
++            if (p2) hd_channel_close(p2);
++            if (oldHdaArea) hd_free_area(oldHdaArea);
++
++            g_cardState.store(CARD_HEALTHY, std::memory_order_release);
++            if (remapCb) remapCb();
++            NotifyVideoSyncReset();
++            set_last_stage("angehaengt");
++            g_needRestore.store(true, std::memory_order_release);
++            isyslog_rb("eHD nach Parallelstart erfolgreich angehaengt\n");
++            return true;
++        }
++
+         static void HandleManualReset(unsigned reqId)
+         {
+             char stage[16];
+@@ -979,6 +1060,7 @@
+ 
+             int prevStc = 0, prevRp = -1;
+             int64_t stallSinceMs = 0, nextFailedRetryMs = 0;
++            int64_t attachStartMs = 0;
+ 
+             while (!wd_sleep_ms(200, true)) {
+                 unsigned reqId = g_manualResetReqId.load(std::memory_order_acquire);
+@@ -990,6 +1072,22 @@
+                 }
+ 
+                 int64_t now = mono_ms();
++                if (GetCardState() == CARD_ATTACHING) {
++                    if (attachStartMs == 0)
++                        attachStartMs = now;
++                    if (TryAttachReadyCard()) {
++                        attachStartMs = 0;
++                        stallSinceMs = 0;
++                        prevRp = -1;
++                    } else if (now - attachStartMs >= 50000) {
++                        g_cardState.store(CARD_FAILED, std::memory_order_release);
++                        set_last_stage("boot_zeitlimit");
++                        esyslog_rb("eHD-Parallelstart nach 50 s nicht bereit; wechsle zu Wiederherstellung\n");
++                        nextFailedRetryMs = now + 5000;
++                        attachStartMs = 0;
++                    }
++                    continue;
++                }
+                 if (GetCardState() == CARD_FAILED) {
+                     if (now < nextFailedRetryMs) continue;
+                     if (RecoverStage3FullReload("full")) {
+@@ -1186,6 +1284,11 @@
+             dsyslog_rb("HDE: start\n");
+             g_shuttingDown.store(false, std::memory_order_release);
+ 
++            if (IsExternalBootInProgress()) {
++                isyslog_rb("HDE: eHD-Start laeuft noch, ueberspringe sofortiges BAR1-Mapping\n");
++                return 1;
++            }
++
+             /* MUST NOT map BAR1 if exclusive reset lock is held (review5.md #1). */
+             if (hdshm_bar1_use_lock(1) != 0) {
+                 esyslog_rb("HDE: BAR1-Sperre nicht erhalten (Reset aktiv?), breche ab.\n");
+diff -ruN p09_a/HdCommChannel.h p09_b/HdCommChannel.h
+--- p09_a/HdCommChannel.h	2026-12-27 07:56:21.809378588 +0100
++++ p09_b/HdCommChannel.h	2026-12-27 07:56:21.913378444 +0100
+@@ -25,7 +25,8 @@
+             CARD_HEALTHY    = 0,
+             CARD_STALLED    = 1,
+             CARD_RECOVERING = 2,
+-            CARD_FAILED     = 3
++            CARD_FAILED     = 3,
++            CARD_ATTACHING  = 4
+         };
+ 
+         class ShmReadGuard
+@@ -84,6 +85,8 @@
+ 
+         void Exit() NO_THROW;
+         int Init();
++        void BeginDeferredAttach() NO_THROW;
++        bool IsExternalBootInProgress() NO_THROW;
+ 
+         void StartWatchdog();
+         bool StopWatchdog() NO_THROW;
+diff -ruN p09_a/HdFbTrueColorOsd.c p09_b/HdFbTrueColorOsd.c
+--- p09_a/HdFbTrueColorOsd.c	2026-12-27 07:56:21.821378571 +0100
++++ p09_b/HdFbTrueColorOsd.c	2026-12-27 07:56:21.917378439 +0100
+@@ -187,7 +187,7 @@
+ 
+     void HdFbTrueColorOsd::RemapDirectFb() {
+         pthread_mutex_lock(&g_fbOsdMutex);
+-        if (osd && !osd->data) {
++        if (osd && !osd->data && HdCommChannel::GetCardState() != HdCommChannel::CARD_ATTACHING && !HdCommChannel::IsExternalBootInProgress()) {
+             size_t map_len = 0;
+             void *direct_fb = hdshm_map_fb(&map_len);
+             if (direct_fb) {
+@@ -354,7 +354,9 @@
+             mySavedRegion = (unsigned char *)calloc(1, osd->bpp * osd->width * osd->height);
+ 
+         size_t map_len = 0;
+-        void *direct_fb = hdshm_map_fb(&map_len);
++        void *direct_fb = NULL;
++        if (HdCommChannel::GetCardState() != HdCommChannel::CARD_ATTACHING && !HdCommChannel::IsExternalBootInProgress())
++            direct_fb = hdshm_map_fb(&map_len);
+         if (direct_fb) {
+             osd->data = (unsigned char *)direct_fb;
+             osd->map_len = map_len;
+diff -ruN p09_a/reelbox.c p09_b/reelbox.c
+--- p09_a/reelbox.c	2026-12-27 07:56:21.817378577 +0100
++++ p09_b/reelbox.c	2026-12-27 07:56:21.917378439 +0100
+@@ -28,6 +28,7 @@
+ #include "HdCommChannel.h"
+ #include "ReelBoxDevice.h"
+ #include "fs453settings.h"
++#include "hdshm_fb.h"
+ #include "ReelBoxMenu.h"
+ #include "config.h"
+ #include "VdrXineMpIf.h"
+@@ -171,19 +172,24 @@
+         if (RBSetup.usehdext)
+         {
+             if (HdCommChannel::Init()) {
+-                esyslog_rb("HDE selected but HdCommChannel::Init was not successful\n");
+-                return false;
+-            };
+-            dsyslog_rb("HDE selected and HdCommChannel::Init was successful\n");
+-            Reel::HdCommChannel::SetVideomode();
+-            Reel::HdCommChannel::SetPicture(&RBSetup, true);
+-            Reel::HdCommChannel::SetHWControl(&RBSetup);
+-            {
+-                HdCommChannel::ShmReadGuard guard;
+-                if (Reel::HdCommChannel::hda) {
+-                    Reel::HdCommChannel::hda->plane[2].enable = 1;
+-                    Reel::HdCommChannel::hda->plane[2].alpha = 255;
+-                    __sync_synchronize();
++                if (HdCommChannel::IsExternalBootInProgress() || hdshm_pci_present()) {
++                    HdCommChannel::BeginDeferredAttach();
++                } else {
++                    esyslog_rb("HDE selected but HdCommChannel::Init was not successful\n");
++                    return false;
++                }
++            } else {
++                dsyslog_rb("HDE selected and HdCommChannel::Init was successful\n");
++                Reel::HdCommChannel::SetVideomode();
++                Reel::HdCommChannel::SetPicture(&RBSetup, true);
++                Reel::HdCommChannel::SetHWControl(&RBSetup);
++                {
++                    HdCommChannel::ShmReadGuard guard;
++                    if (Reel::HdCommChannel::hda) {
++                        Reel::HdCommChannel::hda->plane[2].enable = 1;
++                        Reel::HdCommChannel::hda->plane[2].alpha = 255;
++                        __sync_synchronize();
++                    }
+                 }
+             }
+ //	        Reel::HdCommChannel::hda->plane[2].mode=15;
+@@ -524,9 +530,11 @@
+             const char *stName = (st == HdCommChannel::CARD_HEALTHY)    ? "healthy"
+                                : (st == HdCommChannel::CARD_STALLED)    ? "stalled"
+                                : (st == HdCommChannel::CARD_RECOVERING) ? "recovering"
++                               : (st == HdCommChannel::CARD_ATTACHING)  ? "attaching"
+                                : "failed";
+             int hdc = 0, hdp = 0, pts = 0, stc = 0, rp = -1, wp = -1;
+-            if (st != HdCommChannel::CARD_RECOVERING && st != HdCommChannel::CARD_FAILED) {
++            if (st != HdCommChannel::CARD_RECOVERING && st != HdCommChannel::CARD_FAILED &&
++                st != HdCommChannel::CARD_ATTACHING) {
+                 HdCommChannel::ShmTryReadGuard guard;
+                 if (guard.Locked()) {
+                     if (HdCommChannel::hda) {

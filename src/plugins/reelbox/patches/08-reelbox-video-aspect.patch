@@ -1,0 +1,112 @@
+diff -ruN p08_a/ReelBoxDevice.c p08_b/ReelBoxDevice.c
+--- p08_a/ReelBoxDevice.c	2026-12-27 07:56:21.817378577 +0100
++++ p08_b/ReelBoxDevice.c	2026-12-27 07:56:21.865378510 +0100
+@@ -363,55 +363,92 @@
+     }
+ 
+     enum { aspectnone, aspect43, aspect169 };
++
++    static double ComputeVideoDisplayAspect(int w, int h, int aspX, int aspY, int vtype)
++    {
++        if (w <= 0 || h <= 0)
++            return 0.0;
++        if (aspX <= 0 || aspY <= 0)
++            return double(w) / double(h);
++        if (vtype == 0x1B) {
++            // H.264: hdplayer writes VUI SAR into asp_x/asp_y (or 16:9 DAR fallback without VUI).
++            if (aspX == 16 && aspY == 9)
++                return 16.0 / 9.0;
++            return (double(w) / double(h)) * (double(aspX) / double(aspY));
++        }
++        // Square pixels (e.g. 1280x720 or 1920x1080 H.264 even before PMT vtype is parsed).
++        if (aspX == 1 && aspY == 1)
++            return double(w) / double(h);
++        // Standard H.264 PAL/NTSC SAR ratios if PMT vtype was not parsed yet.
++        if ((aspX == 64 && aspY == 45) || (aspX == 16 && aspY == 11) ||
++            (aspX == 16 && aspY == 15) || (aspX == 12 && aspY == 11) ||
++            (aspX == 20 && aspY == 11) || (aspX == 32 && aspY == 17) ||
++            (aspX == 24 && aspY == 17))
++            return (double(w) / double(h)) * (double(aspX) / double(aspY));
++        // HD anamorphic 1440x1080 with 4:3 SAR -> 16:9 DAR.
++        if (h >= 720 && aspX == 4 && aspY == 3)
++            return (double(w) / double(h)) * (double(aspX) / double(aspY));
++        // MPEG-2 sequence header encodes DAR directly (4:3, 16:9, 221:100).
++        return double(aspX) / double(aspY);
++    }
++
+     int ReelBoxDevice::GetAspectRatio()
+     {
+-        int width=0, height=0;
++        int w = 0, h = 0, aspX = 0, aspY = 0;
+ 
+         if (useHDExtension_)
+         {
+             if (HdCommChannel::IsCardHealthy()) {
+                 HdCommChannel::ShmReadGuard guard;
+                 if (HdCommChannel::hda) {
+-                    width = HdCommChannel::hda->player_status[0].asp_x;
+-                    height = HdCommChannel::hda->player_status[0].asp_y;
++                    w = HdCommChannel::hda->player_status[0].w;
++                    h = HdCommChannel::hda->player_status[0].h;
++                    aspX = HdCommChannel::hda->player_status[0].asp_x;
++                    aspY = HdCommChannel::hda->player_status[0].asp_y;
+                 }
+             }
++            double dar = ComputeVideoDisplayAspect(w, h, aspX, aspY, PatPmtParser()->Vtype());
++            if (dar > 0.1)
++                return (dar >= 1.55) ? aspect169 : aspect43;
++            return aspectnone;
+         }
+         else
+         {
+             bspd_data_t volatile *bspd = Bsp::BspCommChannel::Instance().bspd;
+ 
+-            width = bspd->video_attributes[0].imgAspectRatioX;
+-            height = bspd->video_attributes[0].imgAspectRatioY;
+-        }
+-
+-        if (width > 0 || height > 0)
+-            return (width == 16 && height == 9)?aspect169:aspect43;
+-        else
++            aspX = bspd->video_attributes[0].imgAspectRatioX;
++            aspY = bspd->video_attributes[0].imgAspectRatioY;
++            if (aspX > 0 || aspY > 0)
++                return (aspX == 16 && aspY == 9) ? aspect169 : aspect43;
+             return aspectnone;
++        }
+     }
+ 
+ #if VDRVERSNUM >= 10716
+     void ReelBoxDevice::GetVideoSize (int &Width, int &Height, double &Aspect) {
+       Width=0;
+       Height=0;
++      Aspect=0.0;
+       if (useHDExtension_) {
++        int aspX = 0, aspY = 0;
+         if (HdCommChannel::IsCardHealthy()) {
+           HdCommChannel::ShmReadGuard guard;
+           if (HdCommChannel::hda) {
+             Width = HdCommChannel::hda->player_status[0].w;
+             Height = HdCommChannel::hda->player_status[0].h;
++            aspX = HdCommChannel::hda->player_status[0].asp_x;
++            aspY = HdCommChannel::hda->player_status[0].asp_y;
+           }
+         }
++        Aspect = ComputeVideoDisplayAspect(Width, Height, aspX, aspY, PatPmtParser()->Vtype());
+       } else {
+         esyslog_rb("ERROR: Not implement yet: ReelBoxDevice::GetVideoSize for bspd\n");
++        switch(GetAspectRatio()) {
++          case aspect43 : Aspect =  4.0/3.0; break;
++          case aspect169: Aspect = 16.0/9.0; break;
++          default       : break;
++        }
+       }
+-      Aspect = 1.0;
+-      switch(GetAspectRatio()) {
+-        case aspect43 : Aspect =  4.0/3.0; break;
+-        case aspect169: Aspect = 16.0/9.0; break;
+-        default       : break;
+-      } 
+     }
+ 
+     void ReelBoxDevice::GetOsdSize(int &Width, int &Height, double &PixelAspect)

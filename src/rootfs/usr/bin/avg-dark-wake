@@ -1,0 +1,36 @@
+#!/bin/sh
+# Beendet den Dunkelbetrieb nach fehlgeschlagenem Wecker beim nächsten Tastendruck:
+# schaltet das Bild (eHD) wieder hell, hebt ggf. Stummschaltung auf und zeigt die
+# Hinweis-Meldung über VDR-SVDRP auf dem OSD.
+set -u
+export TZ="CET-1CEST,M3.5.0/2,M10.5.0/3"
+
+RUN_DIR=${AVGPANEL_RUN_DIR:-/run/avgpanel}
+EHD_CTL_BIN=${EHD_CTL_BIN:-/usr/bin/ehd-ctl}
+MSG_FILE="$RUN_DIR/dark_standby.msg"
+MUTED_FILE="$RUN_DIR/dark_standby.muted"
+
+if [ -r /run/mock_ehd.env ]; then
+    # shellcheck disable=SC1091
+    . /run/mock_ehd.env
+fi
+
+if [ -x "$EHD_CTL_BIN" ]; then
+    timeout 3 "$EHD_CTL_BIN" hell >/dev/null 2>&1 || :
+fi
+
+if [ -f "$MUTED_FILE" ]; then
+    rm -f "$MUTED_FILE" 2>/dev/null || :
+    printf 'VOLU mute\r\nQUIT\r\n' | timeout 3 nc -w 2 127.0.0.1 26419 >/dev/null 2>&1 || :
+fi
+
+msg="Wecker nicht gesetzt - Box blieb fuer geplante Aufnahme eingeschaltet"
+if [ -r "$MSG_FILE" ]; then
+    custom=$(cat "$MSG_FILE" 2>/dev/null || :)
+    [ -n "$custom" ] && msg="$custom"
+    rm -f "$MSG_FILE" 2>/dev/null || :
+fi
+
+logger -t avg-dark-wake "$msg" 2>/dev/null || :
+printf 'MESG %s\r\nQUIT\r\n' "$msg" | timeout 3 nc -w 2 127.0.0.1 26419 >/dev/null 2>&1 || :
+exit 0

@@ -1,0 +1,7 @@
+.dependencies
+*.o
+*.a
+*.so*
+tools/netcvdiag
+tools/netcvlogview
+tools/netcvupdate

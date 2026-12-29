@@ -1,0 +1,505 @@
+#!/bin/sh
+# Plattenerkennung, Schreibschutz, PAIR.ID-Pruefung und synchrone Archivanbindung
+# fuer das Festplattenabbild "std" (ausgelagert aus init, damit init direkt aus
+# vdrsystem/rootfs/init uebernommen werden kann).
+#
+# Normalfall:
+#   Eigene gepaarte Platte erkannt -> avg-archive-attach -> VDR startet direkt
+#   auf /aufnahme/vdr und /aufnahme/vdr-video.
+# Sonderfall (Regel R1):
+#   Unklarer Zustand, fehlende/widerspruechliche PAIR.ID, fremde/leere Platte ->
+#   alle fremden/unklaren Blockgeraete bleiben strikt ro, RAM-Notbetrieb + OSD-Meldung.
+set -u
+
+VM=0
+sys_vendor=""
+if [ -r /sys/class/dmi/id/sys_vendor ]; then
+    sys_vendor=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)
+fi
+case "$sys_vendor" in
+    QEMU|AVG2LAB) VM=1 ;;
+esac
+
+write_run() {
+    dst="$1"
+    val="$2"
+    if ! printf '%s\n' "$val" >"${dst}.tmp.$$" || ! mv -f "${dst}.tmp.$$" "$dst"; then
+        rm -f "${dst}.tmp.$$" 2>/dev/null || :
+        printf 'FEHLER: Schreiben nach %s fehlgeschlagen (ENOSPC?)\n' "$dst" >/dev/console 2>/dev/null || :
+        if [ "$VM" = "1" ] && [ -c /dev/ttyS0 ]; then
+            printf 'FEHLER: Schreiben nach %s fehlgeschlagen\r\n' "$dst" >/dev/ttyS0 2>/dev/null || :
+        fi
+        return 1
+    fi
+    return 0
+}
+
+stamp() {
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+    msg="[$up] $*"
+    printf '%s\n' "$msg"
+    if [ "$VM" = "1" ] && [ -c /dev/ttyS0 ]; then
+        printf '%s\r\n' "$msg" >/dev/ttyS0 2>/dev/null || :
+    fi
+    printf '%s\n' "$msg" >>/run/log/boot.log 2>/dev/null || :
+    logger -t init "$msg" 2>/dev/null || :
+}
+
+# Kurz auf Blockgeraete warten (SATA/IDE + ggf. USB-Massenspeicher)
+has_usb_storage=0
+for u in /sys/bus/usb/drivers/usb-storage/*:*; do
+    [ -e "$u" ] && has_usb_storage=1 && break
+done
+i=0
+while [ "$i" -lt 60 ]; do
+    found_blk=0
+    usb_blk=0
+    for b in /sys/block/sd* /sys/block/vd*; do
+        [ -e "$b/size" ] || continue
+        found_blk=1
+        b_real=$(readlink -f "$b" 2>/dev/null)
+        case "$b_real" in
+            */usb[0-9]*/*) usb_blk=1 ;;
+        esac
+    done
+    if [ "$has_usb_storage" = "0" ]; then
+        for u in /sys/bus/usb/drivers/usb-storage/*:*; do
+            [ -e "$u" ] && has_usb_storage=1 && break
+        done
+    fi
+    if [ "$found_blk" = "1" ]; then
+        if [ "$has_usb_storage" = "0" ] && [ "$i" -ge 15 ]; then
+            break
+        fi
+        if [ "$has_usb_storage" = "1" ] && [ "$usb_blk" = "1" ] && [ "$i" -ge 20 ]; then
+            break
+        fi
+    fi
+    usleep 50000 2>/dev/null || sleep 0.05
+    i=$((i + 1))
+done
+
+disk_of_part() {
+    p_base=${1##*/}
+    for sys in /sys/block/*; do
+        [ -d "$sys/$p_base" ] && { echo "${sys##*/}"; return 0; }
+    done
+    return 1
+}
+
+is_usb_disk() {
+    d="$1"
+    real_sys=$(readlink -f "/sys/block/$d" 2>/dev/null) || return 0
+    case "$real_sys" in
+        */usb[0-9]*/*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+is_internal_disk() {
+    d="$1"
+    [ -n "$d" ] || return 1
+    rem=$(cat "/sys/block/$d/removable" 2>/dev/null) || return 1
+    [ "$rem" = "0" ] || return 1
+    if is_usb_disk "$d"; then
+        return 1
+    fi
+    return 0
+}
+
+valid_id_token() {
+    case "$1" in
+        ""|*[!0-9A-Fa-f-]*) return 1 ;;
+    esac
+    [ "${#1}" -ge 8 ] && [ "${#1}" -le 64 ]
+}
+
+# Alle physischen Blockgeraete zunaechst strikt schreibschuetzen (R1/R3: Fehler pruefen!)
+has_internal_disk=0
+INTERNAL_DISK_LIST=""
+INIT_RO_ERROR=0
+for sys in /sys/block/*; do
+    [ -e "$sys/size" ] || continue
+    name=${sys##*/}
+    case "$name" in loop*|ram*|zram*|dm-*|sr*) continue ;; esac
+    dev="/dev/$name"
+    [ -b "$dev" ] || continue
+    if ! blockdev --setro "$dev"; then
+        INIT_RO_ERROR=1
+        stamp "FEHLER: blockdev --setro $dev fehlgeschlagen"
+    fi
+    for part in /dev/"${name}"[0-9]* /dev/"${name}"p[0-9]*; do
+        [ -b "$part" ] || continue
+        if ! blockdev --setro "$part"; then
+            INIT_RO_ERROR=1
+            stamp "FEHLER: blockdev --setro $part fehlgeschlagen"
+        fi
+    done
+    if is_internal_disk "$name"; then
+        has_internal_disk=1
+        mod=""
+        if [ -r "$sys/device/model" ]; then
+            mod=$(tr -d '\r\n' <"$sys/device/model" | sed 's/^ *//;s/ *$//')
+        fi
+        if [ -z "$INTERNAL_DISK_LIST" ]; then
+            INTERNAL_DISK_LIST="/dev/${name}${mod:+ ($mod)}"
+        else
+            INTERNAL_DISK_LIST="${INTERNAL_DISK_LIST}, /dev/${name}${mod:+ ($mod)}"
+        fi
+    fi
+done
+
+# Aktiven Boot-Slot & Boot-Partitions-UUID aus Kernel-Kommandozeile lesen
+BOOT_SLOT=""
+BOOT_PARTUUID_WANT=""
+if cmdline_raw=$(cat /proc/cmdline); then
+    BOOT_SLOT=$(printf '%s\n' "$cmdline_raw" | sed -n 's/.*avg\.slot=\([A-Za-z0-9_.-]*\).*/\1/p')
+    BOOT_PARTUUID_WANT=$(printf '%s\n' "$cmdline_raw" | sed -n 's/.*avg\.boot_partuuid=\([A-Za-z0-9_-]*\).*/\1/p')
+fi
+[ -n "$BOOT_SLOT" ] && write_run /run/boot.slot "$BOOT_SLOT"
+[ -n "$BOOT_PARTUUID_WANT" ] && write_run /run/boot.partuuid_want "$BOOT_PARTUUID_WANT"
+
+# Startpartition (FAT16 LABEL=REELBOX) strikt ueber PARTUUID + PAIR.ID zuordnen
+BOOT_DEV=""
+BOOT_DISK=""
+BOOT_DEV_PARTUUID=""
+BOOT_AMBIGUOUS=0
+BOOT_PENDING=0
+BOOT_PAIR_ID=""
+BOOT_ARCH_UUID=""
+BOOT_PAIR_OK=0
+BOOT_PAIR_REASON=""
+BOOT_PAIR_NOTICE=""
+
+BLKID_DEVS=""
+BLKID_OK=1
+blkid_rc=0
+BLKID_DEVS=$(blkid -o device) || blkid_rc=$?
+case "$blkid_rc" in
+    0) ;;
+    2) BLKID_DEVS="" ;;
+    *)
+        BLKID_OK=0
+        stamp "FEHLER: blkid -o device fehlgeschlagen (rc=$blkid_rc) – unklarer Plattenzustand (R1)"
+        ;;
+esac
+
+boot_matches=0
+if [ "$BLKID_OK" = "1" ]; then
+    for p in $BLKID_DEVS; do
+        d=$(disk_of_part "$p") || continue
+        [ -n "$d" ] || continue
+        is_internal_disk "$d" || continue
+        info=$(blkid "$p") || continue
+        case "$info" in
+            *'LABEL="REELBOX"'*'TYPE="vfat"'*|*'TYPE="vfat"'*'LABEL="REELBOX"'*)
+                pu=$(blkid -s PARTUUID -o value "$p") || pu=""
+                if [ -n "$BOOT_PARTUUID_WANT" ]; then
+                    [ "$pu" = "$BOOT_PARTUUID_WANT" ] || continue
+                fi
+                boot_matches=$((boot_matches + 1))
+                BOOT_DEV="$p"
+                BOOT_DISK="$d"
+                BOOT_DEV_PARTUUID="$pu"
+                ;;
+        esac
+    done
+fi
+
+if [ "$boot_matches" -gt 1 ]; then
+    BOOT_AMBIGUOUS=1
+    BOOT_DEV=""
+    BOOT_DISK=""
+    BOOT_PAIR_REASON="boot-part-ambiguous"
+    BOOT_PAIR_NOTICE="Mehrdeutige Startpartitionen erkannt – Fernsehen im RAM-Modus, Archiv bleibt schreibgeschuetzt"
+    stamp "WARNUNG: Mehrdeutige Startpartitionen gefunden ($boot_matches Treffer) – kein Schreibzugriff (R1)"
+elif [ "$boot_matches" -eq 0 ]; then
+    BOOT_PAIR_REASON="boot-part-missing"
+    stamp "HINWEIS: Keine eindeutige Startpartition (LABEL=REELBOX) gefunden"
+fi
+
+if [ -n "$BOOT_DEV" ] && [ -b "$BOOT_DEV" ]; then
+    write_run /run/boot.dev "$BOOT_DEV"
+    write_run /run/boot.disk "$BOOT_DISK"
+    if mount -t vfat -o codepage=437,iocharset=iso8859-1,ro,nosuid,nodev,noexec "$BOOT_DEV" /run/boot-ro; then
+        boot_st_ok=0
+        if /usr/bin/avg-bootctl status /run/boot-ro >/run/boot.status; then
+            boot_st_ok=1
+        else
+            stamp "WARNUNG: avg-bootctl status auf $BOOT_DEV fehlgeschlagen"
+        fi
+        cur_def=""
+        cur_once=""
+        if [ "$boot_st_ok" = "1" ]; then
+            cur_def=$(awk -F= '$1=="default"{print $2}' /run/boot.status)
+            cur_once=$(awk -F= '$1=="once"{print $2}' /run/boot.status)
+        fi
+        pair_file=""
+        if [ -f /run/boot-ro/BOOT/PAIR.ID ] && [ ! -L /run/boot-ro/BOOT/PAIR.ID ]; then
+            pair_file="/run/boot-ro/BOOT/PAIR.ID"
+        elif [ -f /run/boot-ro/boot/pair.id ] && [ ! -L /run/boot-ro/boot/pair.id ]; then
+            pair_file="/run/boot-ro/boot/pair.id"
+        fi
+        if [ -n "$pair_file" ]; then
+            if pair_raw=$(cat "$pair_file"); then
+                p_id=$(printf '%s\n' "$pair_raw" | awk -F= '$1=="pair_id"{print $2}' | tr -d '\r\n')
+                p_bpu=$(printf '%s\n' "$pair_raw" | awk -F= '$1=="boot_partuuid"{print $2}' | tr -d '\r\n')
+                p_auuid=$(printf '%s\n' "$pair_raw" | awk -F= '$1=="arch_uuid"{print $2}' | tr -d '\r\n')
+                if valid_id_token "$p_id" && valid_id_token "$p_auuid" && valid_id_token "$p_bpu" && \
+                   [ -n "$BOOT_DEV_PARTUUID" ] && [ "$p_bpu" = "$BOOT_DEV_PARTUUID" ] && \
+                   { [ -z "$BOOT_PARTUUID_WANT" ] || [ "$p_bpu" = "$BOOT_PARTUUID_WANT" ]; }; then
+                    BOOT_PAIR_ID="$p_id"
+                    BOOT_ARCH_UUID="$p_auuid"
+                    BOOT_PAIR_OK=1
+                    write_run /run/boot.pair_id "$BOOT_PAIR_ID"
+                    write_run /run/boot.arch_uuid "$BOOT_ARCH_UUID"
+                    write_run /run/boot.partuuid "$p_bpu"
+                else
+                    BOOT_PAIR_REASON="pair-id-invalid"
+                    BOOT_PAIR_NOTICE="Paarungskennung (PAIR.ID) ungueltig oder widerspruechlich – Fernsehen im RAM-Modus, Archiv bleibt schreibgeschuetzt"
+                    stamp "WARNUNG: PAIR.ID auf $BOOT_DEV ungueltig/widerspruechlich – R1"
+                fi
+            else
+                BOOT_PAIR_REASON="pair-id-unreadable"
+                BOOT_PAIR_NOTICE="Paarungskennung (PAIR.ID) unlesbar – Fernsehen im RAM-Modus, Archiv bleibt schreibgeschuetzt"
+                stamp "WARNUNG: PAIR.ID auf $BOOT_DEV nicht lesbar – R1"
+            fi
+        else
+            BOOT_PAIR_REASON="pair-id-missing"
+            BOOT_PAIR_NOTICE="Paarungskennung (PAIR.ID) fehlt auf Startpartition – Fernsehen im RAM-Modus, Archiv bleibt schreibgeschuetzt"
+            stamp "WARNUNG: /BOOT/PAIR.ID fehlt auf $BOOT_DEV – Archiv bleibt schreibgeschuetzt (R1)"
+        fi
+        if ! umount /run/boot-ro; then
+            stamp "WARNUNG: umount /run/boot-ro fehlgeschlagen"
+            BOOT_PAIR_OK=0
+            BOOT_PAIR_REASON="boot-umount-failed"
+            BOOT_PAIR_NOTICE="Startpartition konnte nicht sauber ausgehaengt werden – Fernsehen im RAM-Modus"
+        fi
+        # Review 5 Befund 5: Falls das BIOS ADV_BOOTONCE nicht geloescht hat, fruehzeitig loeschen,
+        # damit ein fehlerhaftes neues System bei Neustart nicht in einer Endlosschleife haengt!
+        adv_cleared_early=0
+        if [ -n "$cur_once" ] && [ "$cur_once" != "none" ] && [ "$BOOT_AMBIGUOUS" = "0" ] && [ "$INIT_RO_ERROR" = "0" ]; then
+            stamp "WARNUNG: ADV_BOOTONCE ($cur_once) wurde vom BIOS nicht geloescht – loesche sofort fruehzeitig auf $BOOT_DEV"
+            if blockdev --setrw "/dev/$BOOT_DISK" && blockdev --setrw "$BOOT_DEV"; then
+                fat_rc=0
+                timeout -k 5 20 /usr/sbin/fsck.fat -a "$BOOT_DEV" >/run/log/fsck-boot-early.log 2>&1 || fat_rc=$?
+                case "$fat_rc" in
+                    0|1)
+                        if mount -t vfat -o rw,sync,dirsync,codepage=437,iocharset=iso8859-1,nosuid,nodev,noexec "$BOOT_DEV" /run/boot-ro; then
+                            ld_early="/run/boot-ro/ldlinux.sys"
+                            [ -f /run/boot-ro/LDLINUX.SYS ] && ld_early="/run/boot-ro/LDLINUX.SYS"
+                            if timeout -k 5 20 /usr/bin/avg-bootctl clear-once "$ld_early" >/run/log/boot-early-clear.log 2>&1; then
+                                if timeout -k 5 20 /usr/bin/avg-bootctl read-adv "$ld_early" 2>/dev/null | grep -q '^once=none$'; then
+                                    adv_cleared_early=1
+                                    cur_once="none"
+                                fi
+                            fi
+                            sync || :
+                            umount /run/boot-ro || stamp "WARNUNG: umount /run/boot-ro nach fruehem clear-once fehlgeschlagen"
+                        fi
+                        ;;
+                esac
+                blockdev --flushbufs "$BOOT_DEV" || :
+                blockdev --setro "$BOOT_DEV" || stamp "FEHLER: blockdev --setro $BOOT_DEV nach clear-once fehlgeschlagen"
+                blockdev --setro "/dev/$BOOT_DISK" || stamp "FEHLER: blockdev --setro /dev/$BOOT_DISK nach clear-once fehlgeschlagen"
+            fi
+            if [ "$adv_cleared_early" = "1" ]; then
+                if mount -t vfat -o codepage=437,iocharset=iso8859-1,ro,nosuid,nodev,noexec "$BOOT_DEV" /run/boot-ro; then
+                    /usr/bin/avg-bootctl status /run/boot-ro >/run/boot.status || :
+                    umount /run/boot-ro || :
+                fi
+                stamp "ADV_BOOTONCE fruehzeitig geloescht (once=none, $BOOT_DEV wieder ro)"
+            else
+                stamp "WARNUNG: Fruehzeitiges Loeschen von ADV_BOOTONCE auf $BOOT_DEV fehlgeschlagen"
+            fi
+        fi
+        write_run /run/boot.adv_cleared_early "$adv_cleared_early"
+        if [ -n "$BOOT_SLOT" ] && [ -n "$cur_def" ] && [ "$cur_def" != "$BOOT_SLOT" ]; then
+            BOOT_PENDING=1
+        fi
+        stamp "Startpartition $BOOT_DEV (Platte=$BOOT_DISK, partuuid=${BOOT_DEV_PARTUUID:-?}, pair_ok=$BOOT_PAIR_OK, default=${cur_def:-?}, once=${cur_once:-?}, early_clear=$adv_cleared_early, slot=${BOOT_SLOT:-none}, pending=$BOOT_PENDING)"
+    else
+        BOOT_PAIR_REASON="boot-mount-failed"
+        BOOT_PAIR_NOTICE="Startpartition nicht lesbar – Fernsehen im RAM-Modus, Archiv bleibt schreibgeschuetzt"
+        stamp "WARNUNG: Startpartition $BOOT_DEV konnte nicht lesend geprueft werden – R1"
+    fi
+fi
+write_run /run/boot.pending "$BOOT_PENDING"
+write_run /run/boot.pair_ok "$BOOT_PAIR_OK"
+
+# Alle Partitionen mit LABEL=AVGARCHIV erfassen
+ARCH_CAND_DEV=""
+ARCH_CAND_DISK=""
+ARCH_CAND_UUID=""
+ARCH_CAND_COUNT=0
+: >/run/storage.other_archives
+write_run /run/archive.verified_own "0"
+
+STORAGE_REASON=""
+STORAGE_NOTICE=""
+
+if [ "$INIT_RO_ERROR" != "0" ]; then
+    STORAGE_REASON="blockdev-ro-error"
+    STORAGE_NOTICE="Schreibschutz fuer Blockgeraete fehlgeschlagen – Fernsehen im RAM-Modus"
+elif [ "$BLKID_OK" != "1" ]; then
+    STORAGE_REASON="blkid-error"
+    STORAGE_NOTICE="Plattenerkennung (blkid) fehlgeschlagen – Fernsehen im RAM-Modus"
+elif [ "$BOOT_PAIR_OK" != "1" ] && [ -n "$BOOT_PAIR_NOTICE" ]; then
+    STORAGE_REASON="$BOOT_PAIR_REASON"
+    STORAGE_NOTICE="$BOOT_PAIR_NOTICE"
+fi
+
+if [ "$BLKID_OK" = "1" ]; then
+    for p in $BLKID_DEVS; do
+        info=$(blkid "$p") || continue
+        case "$info" in
+            *'LABEL="AVGARCHIV"'*'TYPE="ext4"'*|*'TYPE="ext4"'*'LABEL="AVGARCHIV"'*)
+                d=$(disk_of_part "$p") || continue
+                [ -n "$d" ] || continue
+                p_uuid=$(blkid -s UUID -o value "$p") || p_uuid=""
+                p_mod="unbekannt"
+                if [ -r "/sys/block/$d/device/model" ]; then
+                    p_mod=$(tr -d '\r\n' <"/sys/block/$d/device/model" | sed 's/^ *//;s/ *$//')
+                fi
+                bus_tag="intern"
+                is_usb_disk "$d" && bus_tag="USB"
+
+                eligible=0
+                if [ "$INIT_RO_ERROR" = "0" ] && [ "$BOOT_AMBIGUOUS" = "0" ] && [ "$BOOT_PAIR_OK" = "1" ] && \
+                   [ -n "$BOOT_DISK" ] && [ "$d" = "$BOOT_DISK" ] && is_internal_disk "$d"; then
+                    eligible=1
+                fi
+
+                if [ "$eligible" = "0" ]; then
+                    blockdev --setro "/dev/$d" || stamp "WARNUNG: blockdev --setro /dev/$d fehlgeschlagen"
+                    blockdev --setro "$p" || stamp "WARNUNG: blockdev --setro $p fehlgeschlagen"
+                    reason_tag="foreign"
+                    [ "$BOOT_PAIR_OK" != "1" ] && reason_tag="${BOOT_PAIR_REASON:-pair_missing}"
+                    printf '%s %s uuid=%s model=%s reason=%s\n' "$p" "$bus_tag" "${p_uuid:-?}" "$p_mod" "$reason_tag" >>/run/storage.other_archives
+                    stamp "HINWEIS: Archivplatte $p ($bus_tag, Modell=$p_mod, Grund=$reason_tag) bleibt schreibgeschuetzt und unberuehrt"
+                    continue
+                fi
+
+                if [ -z "$p_uuid" ] || [ "$p_uuid" != "$BOOT_ARCH_UUID" ]; then
+                    printf '%s %s uuid=%s model=%s reason=arch_uuid_mismatch\n' "$p" "$bus_tag" "${p_uuid:-?}" "$p_mod" >>/run/storage.other_archives
+                    STORAGE_REASON="arch-uuid-mismatch"
+                    STORAGE_NOTICE="Archiv-UUID passt nicht zur Startpartition (PAIR.ID) – Fernsehen im RAM-Modus, Archiv bleibt schreibgeschuetzt"
+                    stamp "WARNUNG: Partition $p UUID (${p_uuid:-leer}) weicht von PAIR.ID ($BOOT_ARCH_UUID) ab – ignoriert (R1)"
+                    continue
+                fi
+
+                ARCH_CAND_COUNT=$((ARCH_CAND_COUNT + 1))
+                if [ "$ARCH_CAND_COUNT" -eq 1 ]; then
+                    ARCH_CAND_DEV="$p"
+                    ARCH_CAND_DISK="$d"
+                    ARCH_CAND_UUID="$p_uuid"
+                else
+                    printf '%s %s uuid=%s model=%s reason=ambiguous\n' "$p" "$bus_tag" "${p_uuid:-?}" "$p_mod" >>/run/storage.other_archives
+                fi
+                ;;
+        esac
+    done
+fi
+
+if [ "$ARCH_CAND_COUNT" -gt 1 ]; then
+    stamp "WARNUNG: Mehrere interne Archivpartitionen auf Startplatte ($ARCH_CAND_COUNT) – kein Schreibzugriff (R1)"
+    ARCH_CAND_DEV=""
+    ARCH_CAND_DISK=""
+    ARCH_CAND_UUID=""
+    STORAGE_REASON="ambiguous-disk"
+    STORAGE_NOTICE="Mehrere Archivpartitionen erkannt – Fernsehen im RAM-Modus, Platte bleibt schreibgeschuetzt"
+fi
+
+# Archivanbindung VOR dem einzigen VDR-Start
+write_run /run/migrate.ok "0"
+write_run /run/archive.needs_bg_fsck "0"
+
+if [ -n "$ARCH_CAND_DEV" ] && [ "$BOOT_PAIR_OK" = "1" ] && [ "$INIT_RO_ERROR" = "0" ]; then
+    write_run /run/archive.cand_dev "$ARCH_CAND_DEV"
+    write_run /run/archive.cand_disk "$ARCH_CAND_DISK"
+    write_run /run/archive.cand_uuid "$ARCH_CAND_UUID"
+    write_run /run/archive.verified_own "1"
+    attach_rc=0
+    /usr/bin/avg-archive-attach >/run/log/archive-attach.log 2>&1 || attach_rc=$?
+    if [ ! -s /run/storage.mode ]; then
+        stamp "FEHLER: avg-archive-attach endete ohne Status (rc=$attach_rc) – Notfall-R1"
+        blockdev --setro "$ARCH_CAND_DEV" || :
+        write_run /run/storage.mode "ram-fallback"
+        write_run /run/storage.reason "attach-crashed"
+        write_run /run/storage.notice "Archivanbindung unerwartet abgebrochen – Fernsehen im RAM-Modus"
+        write_run /run/vdr.cfg_dir "/run/vdr/cfg"
+        write_run /run/vdr.video_dir "/run/vdr/video"
+    fi
+else
+    write_run /run/archive.verified_own "0"
+    write_run /run/storage.mode "ram-fallback"
+    if [ -z "$STORAGE_REASON" ]; then
+        if [ "$has_internal_disk" = "1" ]; then
+            STORAGE_REASON="unmarked-disk"
+            STORAGE_NOTICE="Nicht passende Platte erkannt (${INTERNAL_DISK_LIST}) – Fernsehen aktiv, Platte bleibt unberuehrt"
+        else
+            STORAGE_REASON="no-disk"
+            STORAGE_NOTICE="Keine interne Festplatte erkannt – Fernsehen im RAM-Modus (keine Aufnahmen)"
+        fi
+    elif [ -z "$STORAGE_NOTICE" ]; then
+        if [ "$has_internal_disk" = "1" ]; then
+            STORAGE_NOTICE="Platte ohne passende Start-/Archivkennung (${INTERNAL_DISK_LIST}) – Fernsehen aktiv, Platte bleibt unberuehrt"
+        else
+            STORAGE_NOTICE="Archivstatus unklar ($STORAGE_REASON) – Fernsehen im RAM-Modus"
+        fi
+    fi
+    write_run /run/storage.reason "$STORAGE_REASON"
+    write_run /run/storage.notice "$STORAGE_NOTICE"
+
+    mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null || echo 1048576)
+    vid_mb=$((mem_kb / 4096))
+    [ "$vid_mb" -lt 64 ] && vid_mb=64
+    [ "$vid_mb" -gt 256 ] && vid_mb=256
+    mount -t tmpfs -o "size=${vid_mb}m,mode=0755" tmpfs /run/vdr/video
+    /usr/bin/avg-migrate-std --ram-fallback --src /run/empty --cfg /run/vdr/cfg --video /run/vdr/video --defaults /etc/vdr --ipv4-out /run/ipv4.profile >/run/log/migrate-ram.log 2>&1 || :
+    write_run /run/vdr.cfg_dir "/run/vdr/cfg"
+    write_run /run/vdr.video_dir "/run/vdr/video"
+    stamp "HINWEIS: $STORAGE_NOTICE"
+fi
+
+# Oeffentliche Abbilder (std-release-public.zst) enthalten keine proprietaere karte.bin:
+# Falls /fw/karte.bin im Abbild fehlt, lokal von der Box (/aufnahme/vdr/fw/karte.bin
+# oder sda1 /BOOT/KARTE.BIN) ins RAM laden, bevor ehd-ctl startet.
+if [ ! -s /fw/karte.bin ]; then
+    mkdir -p /fw
+    if [ -s /aufnahme/vdr/fw/karte.bin ]; then
+        if cp -f /aufnahme/vdr/fw/karte.bin /fw/karte.bin.tmp && mv -f /fw/karte.bin.tmp /fw/karte.bin; then
+            stamp "HD-Karten-Firmware lokal von /aufnahme/vdr/fw/karte.bin geladen (oeffentliches Abbild)"
+        else
+            rm -f /fw/karte.bin.tmp 2>/dev/null || :
+            stamp "WARNUNG: Konnte /aufnahme/vdr/fw/karte.bin nicht nach /fw/karte.bin kopieren"
+        fi
+    elif [ -n "$BOOT_DEV" ] && [ -b "$BOOT_DEV" ]; then
+        if mount -t vfat -o codepage=437,iocharset=iso8859-1,ro,nosuid,nodev,noexec "$BOOT_DEV" /run/boot-ro 2>/dev/null; then
+            src_fw=""
+            [ -s /run/boot-ro/BOOT/KARTE.BIN ] && src_fw="/run/boot-ro/BOOT/KARTE.BIN"
+            [ -z "$src_fw" ] && [ -s /run/boot-ro/boot/karte.bin ] && src_fw="/run/boot-ro/boot/karte.bin"
+            if [ -n "$src_fw" ]; then
+                if cp -f "$src_fw" /fw/karte.bin.tmp && mv -f /fw/karte.bin.tmp /fw/karte.bin; then
+                    stamp "HD-Karten-Firmware lokal von $BOOT_DEV (${src_fw#/run/boot-ro}) geladen (oeffentliches Abbild)"
+                else
+                    rm -f /fw/karte.bin.tmp 2>/dev/null || :
+                fi
+            fi
+            umount /run/boot-ro 2>/dev/null || :
+        fi
+    fi
+fi
+
+# commands.conf aus dem aktiven Abbild (std-dev bzw. std-release) atomar abgleichen
+cfg_dir=$(cat /run/vdr.cfg_dir 2>/dev/null || echo "/run/vdr/cfg")
+if [ -r /etc/vdr/commands.conf ] && [ -d "$cfg_dir" ]; then
+    if [ ! -e "$cfg_dir/commands.conf" ] || \
+       { [ -f "$cfg_dir/commands.conf" ] && [ ! -L "$cfg_dir/commands.conf" ] && ! cmp -s /etc/vdr/commands.conf "$cfg_dir/commands.conf" 2>/dev/null; }; then
+        cp -f /etc/vdr/commands.conf "$cfg_dir/commands.conf.tmp.$$" 2>/dev/null && \
+            sync && \
+            mv -f "$cfg_dir/commands.conf.tmp.$$" "$cfg_dir/commands.conf" && \
+            sync || rm -f "$cfg_dir/commands.conf.tmp.$$" 2>/dev/null || :
+    fi
+fi
+exit 0

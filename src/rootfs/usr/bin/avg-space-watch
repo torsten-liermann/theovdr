@@ -1,0 +1,196 @@
+#!/bin/sh
+# Speicherplatz- und Datentraeger-Hinweisdienst fuer das TV-OSD (avg-space-watch).
+# Meldet ueber SVDRP MESG:
+#   - Hinweise beim RAM-Rueckfall (fehlende/fremde Platte, fsck-Fehler/-Abbruch)
+#   - Hinweise zu weiteren erkannten Archivplatten (z. B. USB mit gleichem Namen, Befund 4)
+#   - Warnungen bei wenig oder vollem Platz im Videoverzeichnis
+set -u
+
+WARN_FREE_MIB=5120
+CRIT_FREE_MIB=1024
+WARN_FREE_PCT=5
+CHECK_INTERVAL_SEC=60
+
+if [ -r /etc/avg-storage.conf ]; then
+    # shellcheck disable=SC1091
+    . /etc/avg-storage.conf
+fi
+
+cmdline=$(cat /proc/cmdline 2>/dev/null || :)
+for kv in $cmdline; do
+    case "$kv" in
+        avg.warn_mb=*)   WARN_FREE_MIB=${kv#avg.warn_mb=} ;;
+        avg.crit_mb=*)   CRIT_FREE_MIB=${kv#avg.crit_mb=} ;;
+        avg.space_sec=*) CHECK_INTERVAL_SEC=${kv#avg.space_sec=} ;;
+    esac
+done
+
+svdrp_mesg() {
+    msg="$1"
+    resp=$(printf 'MESG %s\r\nQUIT\r\n' "$msg" | timeout 3 nc -w 2 127.0.0.1 26419 2>/dev/null | tr -d '\r' || :)
+    case "$resp" in
+        *250*)
+            read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+            if [ -f /run/log/storage.log ] && [ "$(stat -c %s /run/log/storage.log 2>/dev/null || echo 0)" -gt 65536 ]; then
+                tail -c 32768 /run/log/storage.log >/run/log/storage.log.tmp 2>/dev/null && mv -f /run/log/storage.log.tmp /run/log/storage.log || :
+            fi
+            printf '[%s] OSD-MESG: %s\n' "$up" "$msg" >>/run/log/storage.log
+            printf '%s\n' "$msg" >>/run/storage.osd_sent
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+# Auf VDR SVDRP warten
+while [ ! -f /run/vdr.shutdown ]; do
+    if printf 'STAT\r\nQUIT\r\n' | timeout 2 nc -w 2 127.0.0.1 26419 2>/dev/null | grep -q '^220'; then
+        break
+    fi
+    sleep 1
+done
+
+last_notice_sent=""
+last_mig_notice_sent=""
+last_other_sig=""
+last_state="init"
+last_warn_ts=0
+
+# Spaet erschienene oder per USB angesteckte Platten sofort schreibschuetzen und melden (Befund 4)
+scan_foreign_disks() {
+    arch_disk=""
+    boot_disk=""
+    [ -r /run/archive.cand_disk ] && arch_disk=$(cat /run/archive.cand_disk)
+    [ -r /run/boot.disk ] && boot_disk=$(cat /run/boot.disk)
+    for sys in /sys/block/sd* /sys/block/vd*; do
+        [ -e "$sys/size" ] || continue
+        d=${sys##*/}
+        [ "$d" = "$arch_disk" ] && continue
+        [ "$d" = "$boot_disk" ] && continue
+        if ! blockdev --setro "/dev/$d" 2>/dev/null; then
+            printf 'WARNUNG: blockdev --setro /dev/%s fehlgeschlagen\n' "$d" >>/run/log/storage.log
+        fi
+        for p in /dev/"${d}"[0-9]* /dev/"${d}"p[0-9]*; do
+            [ -b "$p" ] || continue
+            if ! blockdev --setro "$p" 2>/dev/null; then
+                printf 'WARNUNG: blockdev --setro %s fehlgeschlagen\n' "$p" >>/run/log/storage.log
+            fi
+            if ! grep -q "^${p} " /run/storage.other_archives 2>/dev/null; then
+                info=""
+                if info=$(blkid "$p" 2>/dev/null); then
+                    case "$info" in
+                        *'LABEL="AVGARCHIV"'*'TYPE="ext4"'*|*'TYPE="ext4"'*'LABEL="AVGARCHIV"'*)
+                            p_uuid=$(blkid -s UUID -o value "$p" 2>/dev/null || echo "?")
+                            p_mod="unbekannt"
+                            if [ -r "$sys/device/model" ]; then
+                                p_mod=$(tr -d '\r\n' <"$sys/device/model" | sed 's/^ *//;s/ *$//')
+                            fi
+                            bus_tag="intern"
+                            real_sys=$(readlink -f "$sys" 2>/dev/null || echo "")
+                            case "$real_sys" in
+                                */usb[0-9]*/*) bus_tag="USB" ;;
+                            esac
+                            printf '%s %s uuid=%s model=%s\n' "$p" "$bus_tag" "${p_uuid:-?}" "$p_mod" >>/run/storage.other_archives
+                            ;;
+                    esac
+                fi
+            fi
+        done
+    done
+}
+
+send_pending_notices() {
+    scan_foreign_disks
+    if [ -s /run/storage.notice ]; then
+        notice=$(cat /run/storage.notice 2>/dev/null || :)
+        if [ -n "$notice" ] && [ "$notice" != "$last_notice_sent" ]; then
+            if svdrp_mesg "$notice"; then
+                last_notice_sent="$notice"
+            fi
+        fi
+    fi
+    if [ -s /run/storage.migration_notice ]; then
+        mnotice=$(cat /run/storage.migration_notice 2>/dev/null || :)
+        if [ -n "$mnotice" ] && [ "$mnotice" != "$last_mig_notice_sent" ]; then
+            if svdrp_mesg "$mnotice"; then
+                last_mig_notice_sent="$mnotice"
+            fi
+        fi
+    fi
+    if [ -s /run/storage.other_archives ]; then
+        summary=$(awk '{print $1 " (" $2 ")"}' /run/storage.other_archives 2>/dev/null | paste -sd ', ' - 2>/dev/null || cat /run/storage.other_archives)
+        if [ -n "$summary" ] && [ "$summary" != "$last_other_sig" ]; then
+            if svdrp_mesg "Weitere Archivplatte erkannt (${summary}) - nicht verwendet, bleibt unberuehrt"; then
+                last_other_sig="$summary"
+            fi
+        fi
+    fi
+}
+
+sleep 1
+send_pending_notices
+
+while [ ! -f /run/vdr.shutdown ]; do
+    send_pending_notices
+
+    # Flugschreiber-Mitschnitte strikt begrenzen (max. 3 Dateien & 150 MiB, aelteste zuerst)
+    if [ -x /usr/bin/avg-stillstand-prune ]; then
+        if [ -d /aufnahme/vdr/protokoll/stillstand ] && grep -q ' /aufnahme ext4 rw,' /proc/mounts 2>/dev/null; then
+            /usr/bin/avg-stillstand-prune /aufnahme/vdr/protokoll/stillstand >/dev/null 2>&1 || :
+        fi
+        if [ -d /run/stillstand ]; then
+            STILLSTAND_MAX_BYTES=33554432 /usr/bin/avg-stillstand-prune /run/stillstand >/dev/null 2>&1 || :
+        fi
+    fi
+
+    video_dir=$(cat /run/vdr.video_dir 2>/dev/null || echo "/run/vdr/video")
+    mode=$(cat /run/storage.mode 2>/dev/null || echo "ram-fallback")
+
+    line=$(df -Pm "$video_dir" 2>/dev/null | awk 'NR==2{print $2, $4}')
+    total_mb=$(printf '%s\n' "$line" | awk '{print $1+0}')
+    free_mb=$(printf '%s\n' "$line" | awk '{print $2+0}')
+    free_pct=0
+    if [ "${total_mb:-0}" -gt 0 ]; then
+        free_pct=$(( (free_mb * 100) / total_mb ))
+    fi
+
+    state="ok"
+    if [ "$mode" = "hdd" ] || [ "$mode" = "hdd-full" ]; then
+        if [ "$free_mb" -le "$CRIT_FREE_MIB" ]; then
+            state="crit"
+        elif [ "$free_mb" -le "$WARN_FREE_MIB" ] || [ "$free_pct" -le "$WARN_FREE_PCT" ]; then
+            state="warn"
+        fi
+    elif [ "$mode" = "checking" ]; then
+        state="checking"
+    else
+        state="ram"
+    fi
+
+    printf 'mode=%s\nvideo_dir=%s\ntotal_mb=%d\nfree_mb=%d\nfree_pct=%d\nstate=%s\n' \
+        "$mode" "$video_dir" "$total_mb" "$free_mb" "$free_pct" "$state" >/run/storage.space.tmp && \
+        mv -f /run/storage.space.tmp /run/storage.space
+
+    now_s=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
+    if [ "$state" = "crit" ] || [ "$state" = "warn" ]; then
+        printf 'state=%s free_mb=%d free_pct=%d\n' "$state" "$free_mb" "$free_pct" >/run/storage.lowspace
+        if [ "$state" != "$last_state" ] || [ $((now_s - last_warn_ts)) -ge 900 ]; then
+            if [ "$state" = "crit" ]; then
+                svdrp_mesg "Aufnahmeplatte fast voll (${free_mb} MiB frei) - Aufnahmen ggf. nicht moeglich" || :
+            else
+                svdrp_mesg "Wenig Speicher im Videoverzeichnis: noch ${free_mb} MiB frei (${free_pct}%)" || :
+            fi
+            last_warn_ts=$now_s
+        fi
+    else
+        rm -f /run/storage.lowspace 2>/dev/null || :
+    fi
+
+    last_state="$state"
+    # Solange Archivpruefung noch laeuft, schneller auf Hinweise reagieren
+    if [ "$mode" = "checking" ]; then
+        sleep 2
+    else
+        sleep "$CHECK_INTERVAL_SEC"
+    fi
+done

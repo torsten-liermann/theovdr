@@ -1,0 +1,47 @@
+#!/bin/sh
+# Erzeugt einen Diagnosebericht für Fehlerberichte ohne persönliche Angaben
+# (keine IP-/MAC-Adressen, keine Seriennummern, keine Aufnahmenamen, keine Kennwörter).
+set -u
+
+[ -r /etc/produkt.env ] && . /etc/produkt.env
+PNAME="${PRODUKT_NAME_VERSION:-VDR}"
+PSUB="${PRODUKT_SUBTITLE:-}"
+PREPO="${PRODUKT_REPO_URL:-}"
+
+scrub() {
+    sed -E \
+        -e 's/\b([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b/<MAC-ENTFERNT>/g' \
+        -e 's/\b([0-9]{1,3}\.){3}[0-9]{1,3}\b/<IPv4-ENTFERNT>/g' \
+        -e 's/([0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(%[A-Za-z0-9._-]+)?/<IPv6-ENTFERNT>/g' \
+        -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<EMAIL-ENTFERNT>/g' \
+        -e 's/(password|passwort|passwd|secret|token|cookie|pin)[=:][^[:space:]]*/\1=<ENTFERNT>/Ig'
+}
+
+{
+    printf '# Diagnosebericht %s (ohne persönliche Angaben)\n' "$PNAME"
+    printf '# Hinweis: IP-Adressen, MAC-Adressen, Seriennummern, Aufnahmenamen und Kennwörter werden entfernt.\n\n'
+    printf 'Software:       %s (%s)\n' "$PNAME" "$PSUB"
+    printf 'Repository:     %s\n' "$PREPO"
+    printf 'Kernel:         %s\n' "$(uname -r 2>/dev/null || echo unbekannt)"
+    printf 'Startplatz:     %s\n' "$(cat /run/boot.slot 2>/dev/null || echo ram)"
+    printf 'Speichermodus:  %s (%s)\n' "$(cat /run/storage.mode 2>/dev/null || echo ram)" "$(cat /run/storage.reason 2>/dev/null || echo -)"
+    printf 'Nur Netzwerk:   %s\n\n' "$(cat /run/avg.network_only 2>/dev/null || echo 0)"
+    printf '## Hardware\n'
+    if [ -r /run/hw.status ]; then
+        cat /run/hw.status
+    else
+        /usr/bin/avg-hw-detect 2>/dev/null && cat /run/hw.status 2>/dev/null || printf 'keine Daten\n'
+    fi
+    printf 'fw_karte_bin=%s\n' "$([ -s /fw/karte.bin ] && echo vorhanden || echo fehlt)"
+    printf '\n## PCI-Geräte (nur Vendor:Device)\n'
+    for d in /sys/bus/pci/devices/*; do
+        [ -r "$d/vendor" ] && [ -r "$d/device" ] || continue
+        printf '%s:%s\n' "$(sed 's/^0x//' "$d/vendor")" "$(sed 's/^0x//' "$d/device")"
+    done | sort -u
+    printf '\n## Auszug Startprotokoll (letzte 40 Zeilen, bereinigt)\n'
+    if [ -r /run/log/boot.log ]; then
+        tail -n 40 /run/log/boot.log
+    else
+        printf 'kein Startprotokoll vorhanden\n'
+    fi
+} | scrub

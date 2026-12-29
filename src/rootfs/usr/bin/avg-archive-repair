@@ -1,0 +1,246 @@
+#!/bin/sh
+# Hintergrund-Pruefung/Reparatur im Sonderfall (avg-archive-repair).
+#
+# Laeuft hoechstens EINMAL je Start im Hintergrund, ausschliesslich wenn die
+# Partition eindeutig die eigene gepaarte Partition ist und im Sonderfall ein
+# Dateisystemproblem erkannt wurde (/run/archive.needs_bg_fsck == 1).
+#
+# Ablauf (Review 2 Befund 5 & Regel R1/R3):
+#   1. Guard /run/fsck.ran garantiert hoechstens einen Lauf je Start.
+#   2. Erneute Verifikation (PAIR.ID, BOOT_DISK, Nicht-USB, blkid UUID/Label).
+#   3. Zuerst strikt lesend: e2fsck -n bei nachgewiesenem Schreibschutz (getro == 1).
+#   4. Rueckgabewerte einzeln behandeln:
+#        4   -> e2fsck -p erlaubt (auf verifizierter eigener Partition)
+#        0   -> nur bei gesetztem ext4-Fehlerkennzeichen (EXT4_ERROR_FS) e2fsck -p
+#               zum Zuruecksetzen des Fehlerkennzeichens ausfuehren
+#        1,2,8,16,32,128,124,137,143,* -> sofort abbrechen (R1, kein -p!)
+#   5. Nach e2fsck -p: Partition sofort wieder ro sperren.
+#      Bei rc 0 oder 1: Meldung am Fernseher ("ab naechstem Start verfuegbar").
+#      VDR wird NICHT neu gestartet!
+set -u
+
+VM=0
+sys_vendor=""
+if [ -r /sys/class/dmi/id/sys_vendor ]; then
+    sys_vendor=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)
+fi
+case "$sys_vendor" in
+    QEMU|AVG2LAB) VM=1 ;;
+esac
+
+write_run() {
+    dst="$1"
+    val="$2"
+    if ! printf '%s\n' "$val" >"${dst}.tmp.$$" || ! mv -f "${dst}.tmp.$$" "$dst"; then
+        rm -f "${dst}.tmp.$$" 2>/dev/null || :
+        return 1
+    fi
+    return 0
+}
+
+stamp() {
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+    msg="[$up] avg-archive-repair: $*"
+    printf '%s\n' "$msg"
+    if [ "$VM" = "1" ] && [ -c /dev/ttyS0 ]; then
+        printf '%s\r\n' "$msg" >/dev/ttyS0 2>/dev/null || :
+    fi
+    printf '%s\n' "$msg" >>/run/log/boot.log 2>/dev/null || :
+    logger -t avg-archive-repair "$*" 2>/dev/null || :
+}
+
+# Hoechstens einmal je Start!
+if ! mkdir /run/fsck.ran 2>/dev/null; then
+    stamp "Hintergrundpruefung lief in diesem Start bereits – Ende"
+    exit 0
+fi
+
+[ -r /run/archive.needs_bg_fsck ] && [ "$(cat /run/archive.needs_bg_fsck)" = "1" ] || exit 0
+
+ARCH_DEV=""
+ARCH_DISK=""
+ARCH_UUID=""
+BOOT_DISK=""
+BOOT_PAIR_ID=""
+BOOT_ARCH_UUID=""
+BOOT_PAIR_OK="0"
+VERIFIED_OWN="0"
+EXT4_ERROR_FLAG="0"
+
+[ -r /run/archive.cand_dev ] && ARCH_DEV=$(cat /run/archive.cand_dev)
+[ -r /run/archive.cand_disk ] && ARCH_DISK=$(cat /run/archive.cand_disk)
+[ -r /run/archive.cand_uuid ] && ARCH_UUID=$(cat /run/archive.cand_uuid)
+[ -r /run/boot.disk ] && BOOT_DISK=$(cat /run/boot.disk)
+[ -r /run/boot.pair_id ] && BOOT_PAIR_ID=$(cat /run/boot.pair_id)
+[ -r /run/boot.arch_uuid ] && BOOT_ARCH_UUID=$(cat /run/boot.arch_uuid)
+[ -r /run/boot.pair_ok ] && BOOT_PAIR_OK=$(cat /run/boot.pair_ok)
+[ -r /run/archive.verified_own ] && VERIFIED_OWN=$(cat /run/archive.verified_own)
+[ -r /run/archive.ext4_error_flag ] && EXT4_ERROR_FLAG=$(cat /run/archive.ext4_error_flag)
+
+fail_repair() {
+    reason="$1"
+    notice="$2"
+    if [ -n "$ARCH_DEV" ] && [ -b "$ARCH_DEV" ]; then
+        blockdev --setro "$ARCH_DEV" || stamp "FEHLER: blockdev --setro $ARCH_DEV fehlgeschlagen"
+    fi
+    write_run /run/storage.reason "$reason" || :
+    write_run /run/storage.notice "$notice" || :
+    write_run /run/archive.repaired "0" || :
+    stamp "ABBRUCH ($reason): $notice"
+    exit 1
+}
+
+if [ -z "$ARCH_DEV" ] || [ ! -b "$ARCH_DEV" ] || [ -z "$ARCH_DISK" ]; then
+    fail_repair "repair-no-dev" "Archivgeraet fuer Hintergrundpruefung fehlt – Fernsehen im RAM-Modus"
+fi
+if grep -q ' /aufnahme ' /proc/mounts; then
+    fail_repair "repair-mounted" "Archiv noch eingehaengt – keine Hintergrundpruefung"
+fi
+
+if [ "$BOOT_PAIR_OK" != "1" ] || [ "$VERIFIED_OWN" != "1" ] || \
+   [ -z "$BOOT_PAIR_ID" ] || [ -z "$BOOT_ARCH_UUID" ] || [ -z "$BOOT_DISK" ] || \
+   [ "$ARCH_DISK" != "$BOOT_DISK" ] || [ "$ARCH_UUID" != "$BOOT_ARCH_UUID" ]; then
+    fail_repair "repair-unverified" "Archiv nicht eindeutig gepaart – keine Pruefung (R1)"
+fi
+if ! rem=$(cat "/sys/block/$ARCH_DISK/removable") || [ "$rem" != "0" ]; then
+    fail_repair "repair-removable" "Archiv kein internes Laufwerk – keine Pruefung (R1)"
+fi
+if ! real_sys=$(readlink -f "/sys/block/$ARCH_DISK"); then
+    fail_repair "repair-sysfs" "Geraetepfad unklar – keine Pruefung (R1)"
+fi
+case "$real_sys" in
+    */usb[0-9]*/*) fail_repair "repair-usb" "USB-Geraet – keine Pruefung (R1)" ;;
+esac
+if ! live_uuid=$(blkid -s UUID -o value "$ARCH_DEV") || [ "$live_uuid" != "$BOOT_ARCH_UUID" ]; then
+    fail_repair "repair-uuid-mismatch" "Archiv-UUID stimmt nicht mit PAIR.ID ueberein – keine Pruefung (R1)"
+fi
+if ! live_label=$(blkid -s LABEL -o value "$ARCH_DEV") || [ "$live_label" != "AVGARCHIV" ]; then
+    fail_repair "repair-label-mismatch" "Archiv-Label stimmt nicht – keine Pruefung (R1)"
+fi
+
+FSCK_TIMEOUT=120
+if cmdline_raw=$(cat /proc/cmdline); then
+    case " $cmdline_raw " in
+        *' avg.fsck_timeout='*)
+            v=$(printf '%s\n' "$cmdline_raw" | sed -n 's/.*avg\.fsck_timeout=\([0-9][0-9]*\).*/\1/p')
+            [ -n "$v" ] && [ "$v" -ge 1 ] && FSCK_TIMEOUT="$v"
+            ;;
+    esac
+fi
+
+# Schritt 1: Strikt lesende Pruefung (e2fsck -n) bei aktivem Schreibschutz
+if ! blockdev --setro "$ARCH_DEV"; then
+    fail_repair "repair-ro-failed" "Schreibschutz fuer Archivpruefung fehlgeschlagen – Fernsehen im RAM-Modus"
+fi
+if ! ro_flag=$(blockdev --getro "$ARCH_DEV") || [ "$ro_flag" != "1" ]; then
+    fail_repair "repair-ro-verify" "Schreibschutz fuer Archivpruefung nicht aktiv – Fernsehen im RAM-Modus"
+fi
+
+stamp "Starte lesende Hintergrundpruefung: e2fsck -n $ARCH_DEV (Zeitgrenze=${FSCK_TIMEOUT}s)"
+ro_rc=0
+timeout -k 5 "$FSCK_TIMEOUT" /usr/sbin/e2fsck -n "$ARCH_DEV" >/run/log/fsck-ro.log 2>&1 || ro_rc=$?
+if [ -f /run/log/fsck-ro.log ] && [ "$(stat -c %s /run/log/fsck-ro.log 2>/dev/null || echo 0)" -gt 131072 ]; then
+    tail -c 65536 /run/log/fsck-ro.log >/run/log/fsck-ro.log.tmp && mv -f /run/log/fsck-ro.log.tmp /run/log/fsck-ro.log || :
+fi
+stamp "e2fsck -n $ARCH_DEV beendet (rc=$ro_rc)"
+
+needs_rw_fsck=0
+case "$ro_rc" in
+    4)
+        needs_rw_fsck=1
+        ;;
+    0)
+        if [ "$EXT4_ERROR_FLAG" = "1" ]; then
+            needs_rw_fsck=1
+        else
+            fail_repair "fsck-ro-clean-unmountable" "Lesende Archivpruefung meldete keine Fehler, Platte war dennoch nicht nutzbar – Fernsehen im RAM-Modus"
+        fi
+        ;;
+    124|137|143)
+        fail_repair "fsck-timeout" "Archivpruefung (lesend) nach ${FSCK_TIMEOUT}s abgebrochen – Fernsehen im RAM-Modus"
+        ;;
+    1|2)
+        fail_repair "fsck-ro-unexpected" "Unerwarteter Pruefstatus der lesenden Archivpruefung (fsck=$ro_rc) – Fernsehen im RAM-Modus"
+        ;;
+    8)
+        fail_repair "fsck-io-error" "E/A- oder Betriebsfehler bei der Archivpruefung (fsck=8) – Fernsehen im RAM-Modus"
+        ;;
+    16)
+        fail_repair "fsck-usage-error" "Aufruffehler bei der Archivpruefung (fsck=16) – Fernsehen im RAM-Modus"
+        ;;
+    32)
+        fail_repair "fsck-canceled" "Archivpruefung abgebrochen (fsck=32) – Fernsehen im RAM-Modus"
+        ;;
+    128)
+        fail_repair "fsck-lib-error" "Bibliotheksfehler bei der Archivpruefung (fsck=128) – Fernsehen im RAM-Modus"
+        ;;
+    *)
+        fail_repair "fsck-unknown-rc" "Unklarer Pruefstatus der Archivplatte (fsck=$ro_rc) – Fernsehen im RAM-Modus"
+        ;;
+esac
+
+if [ "$needs_rw_fsck" = "1" ]; then
+    if ! blockdev --setrw "/dev/$ARCH_DISK"; then
+        fail_repair "repair-rw-disk" "Freigabe des Archivlaufwerks zur Reparatur fehlgeschlagen – Fernsehen im RAM-Modus"
+    fi
+    for part in /dev/"${ARCH_DISK}"[0-9]* /dev/"${ARCH_DISK}"p[0-9]*; do
+        [ -b "$part" ] || continue
+        if [ "$part" = "$ARCH_DEV" ]; then
+            if ! blockdev --setrw "$part"; then
+                fail_repair "repair-rw-part" "Freigabe der Archivpartition zur Reparatur fehlgeschlagen – Fernsehen im RAM-Modus"
+            fi
+        else
+            if ! blockdev --setro "$part"; then
+                fail_repair "repair-ro-other" "Schreibschutz fuer Nebenpartition $part fehlgeschlagen – Fernsehen im RAM-Modus"
+            fi
+        fi
+    done
+
+    stamp "WRITE_STEP=E2FSCK_RW Starte Hintergrundreparatur e2fsck -p $ARCH_DEV (Zeitgrenze=${FSCK_TIMEOUT}s)"
+    rw_rc=0
+    timeout -k 5 "$FSCK_TIMEOUT" /usr/sbin/e2fsck -p "$ARCH_DEV" >/run/log/fsck-rw.log 2>&1 || rw_rc=$?
+    if [ -f /run/log/fsck-rw.log ] && [ "$(stat -c %s /run/log/fsck-rw.log 2>/dev/null || echo 0)" -gt 131072 ]; then
+        tail -c 65536 /run/log/fsck-rw.log >/run/log/fsck-rw.log.tmp && mv -f /run/log/fsck-rw.log.tmp /run/log/fsck-rw.log || :
+    fi
+    stamp "e2fsck -p $ARCH_DEV beendet (rc=$rw_rc)"
+
+    # Partition sofort wieder auf ro sperren – Reparatur wirkt erst ab dem naechsten Start!
+    sync
+    blockdev --flushbufs "$ARCH_DEV" || stamp "WARNUNG: blockdev --flushbufs $ARCH_DEV fehlgeschlagen"
+    blockdev --setro "$ARCH_DEV" || stamp "FEHLER: blockdev --setro $ARCH_DEV nach Reparatur fehlgeschlagen"
+
+    case "$rw_rc" in
+        0|1)
+            write_run /run/archive.repaired "1" || :
+            write_run /run/storage.reason "repaired-next-boot" || :
+            write_run /run/storage.notice "Archivplatte im Hintergrund repariert – ab dem naechsten Start wieder verfuegbar" || :
+            stamp "Reparatur erfolgreich (rc=$rw_rc) – wirkt ab dem naechsten Start, VDR laeuft unveraendert weiter"
+            exit 0
+            ;;
+        2)
+            fail_repair "fsck-reboot-needed" "Archivpruefung erfordert Neustart (fsck=2) – Fernsehen im RAM-Modus"
+            ;;
+        4)
+            fail_repair "fsck-uncorrected" "Unkorrigierte Dateisystemfehler auf Archivplatte (fsck=4) – Fernsehen im RAM-Modus"
+            ;;
+        8)
+            fail_repair "fsck-rw-io-error" "E/A- oder Betriebsfehler bei der Archivreparatur (fsck=8) – Fernsehen im RAM-Modus"
+            ;;
+        16)
+            fail_repair "fsck-rw-usage-error" "Aufruffehler bei der Archivreparatur (fsck=16) – Fernsehen im RAM-Modus"
+            ;;
+        32)
+            fail_repair "fsck-rw-canceled" "Archivreparatur abgebrochen (fsck=32) – Fernsehen im RAM-Modus"
+            ;;
+        128)
+            fail_repair "fsck-rw-lib-error" "Bibliotheksfehler bei der Archivreparatur (fsck=128) – Fernsehen im RAM-Modus"
+            ;;
+        124|137|143)
+            fail_repair "fsck-timeout" "Archivreparatur nach ${FSCK_TIMEOUT}s abgebrochen – Fernsehen im RAM-Modus"
+            ;;
+        *)
+            fail_repair "fsck-rw-unknown" "Unklarer Status nach Archivreparatur (fsck=$rw_rc) – Fernsehen im RAM-Modus"
+            ;;
+    esac
+fi
+exit 0

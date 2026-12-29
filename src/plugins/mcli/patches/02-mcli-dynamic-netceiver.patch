@@ -1,0 +1,201 @@
+diff -ruN mcli-base/device.c mcli-new/device.c
+--- a/device.c	2026-12-27 00:07:09.314572876 +0100
++++ b/device.c	2026-12-27 00:07:09.350572822 +0100
+@@ -94,6 +94,7 @@
+ 	memset (&m_ten, 0, sizeof (tra_t));
+ 	m_pids[0].pid=-1;
+ 	m_disabletimeout = TEMP_DISABLE_TIMEOUT_DEFAULT;
++	m_r = NULL;
+ 	m_tunerref = NULL;
+ 	m_camref = NULL;
+ 	InitMcli ();
+@@ -300,6 +301,7 @@
+ 
+ void cMcliDevice::InitMcli (void)
+ {
++	if (m_r) return;
+ 	m_r = recv_add ();
+ 
+ 	register_ten_handler (m_r, handle_ten, this);
+@@ -308,6 +310,7 @@
+ 
+ void cMcliDevice::ExitMcli (void)
+ {
++	if (!m_r) return;
+ 	register_ten_handler (m_r, NULL, NULL);
+ 	register_ts_handler (m_r, NULL, NULL);
+ 	recv_del (m_r);
+diff -ruN mcli-base/mcli.c mcli-new/mcli.c
+--- a/mcli.c	2025-08-05 17:32:39.000000000 +0200
++++ b/mcli.c	2026-12-27 00:07:09.318572871 +0100
+@@ -157,11 +157,15 @@
+ 	PostExitMcli ();
+ }
+ 
+-#define IFACE_WATCH_TIMEOUT 180
+-#define IFACE_WATCH_STEP 5
++#define IFACE_WATCH_TIMEOUT 10
++#define IFACE_WATCH_STEP 1
+ bool cPluginMcli::PreInitMcli (void)
+ {
+ 	dsyslog ("mcli::%s: called with m_cmd.iface='%s' builtin watch-timeout=%d watch-step=%d", __FUNCTION__, m_cmd.iface, IFACE_WATCH_TIMEOUT, IFACE_WATCH_STEP);
++	if (!m_cmd.iface[0] || !strcmp(m_cmd.iface, "none")) {
++		isyslog ("mcli::%s: noch kein NetCeiver-Anschluss zugewiesen, starte im Wartemodus", __FUNCTION__);
++		return true;
++	}
+ 	if(m_recv_init_done && (m_mld_init_done || !m_cmd.mld_start) && m_api_init_done && m_mmi_init_done) return true;
+ 	int ifacelen = strlen(m_cmd.iface);
+ 	if(ifacelen) { // Check if iface exists
+@@ -698,30 +702,8 @@
+ 
+ bool cPluginMcli::Ready()
+ {
+-	int numCi = 0;
+-	int numCam = 0;
+-	int numDev = 0;
+-	for(int i=0; i<CAM_POOL_MAX; i++) {
+-		if (m_cam_pool[i].max >= 0) {
+-			numCi++;
+-			if (DVBCA_CAMSTATE_INITIALISING == m_cam_pool[i].status) return false;
+-			if (m_cam_pool[i].status)
+-				numCam++;
+-		}
+-	}
+-	if (!numCi)
+-		return false; // wait for netceiver-info update
+-	for (cMcliDeviceObject * d = m_devs.First (); d; d = m_devs.Next (d)) {
+-		if(d->d ()->HasInput())
+-			numDev++;
+-	}
+-#ifdef DEBUG_TUNE
+-	DEBUG_MASK(DEBUG_BIT_TUNE,
+-	if (numDev)
+-		dsyslog("Mcli::%s: %d Devices, %d/%d CAMs/Slots\n", __FUNCTION__, numDev, numCam, numCi);
+-	)
+-#endif
+-	return numDev > 0;
++	// VDR startet sofort; NetCeiver-Tuner werden im Hintergrund dynamisch aktiviert.
++	return true;
+ }
+ 
+ #define MAX_TUNER_TYPE_COUNT (FE_DVBS2+1)
+@@ -907,6 +889,12 @@
+ 		netCVChanged = false;
+ 		Lock ();
+ 		if(!InitMcli()) {
++			Unlock ();
++			usleep (250 * 1000);
++			continue;
++		}
++		if (!m_recv_init_done) {
++			Unlock ();
+ 			usleep (250 * 1000);
+ 			continue;
+ 		}
+@@ -1024,8 +1012,9 @@
+         
+ //TB: reelvdr itself tunes if the first tuner appears, don't do it twice
+ #if 1 //ndef REELVDR
+-		if (tpa && (m_debugmask & DEBUG_BIT_Action_RetuneOnFirstTuner)) {
+-			if (!channel_switch_ok) {	// the first tuner that was found, so make VDR retune to the channel it wants...
++		if (tpa) {
++			cMutexLock ControlLock;
++			if (!channel_switch_ok && !cControl::Control(ControlLock, true)) {	// the first tuner that was found, so make VDR retune to the channel it wants...
+ #if VDRVERSNUM < 20400
+ 				cChannel *ch = Channels.GetByNumber (cDevice::CurrentChannel ());
+ #else
+@@ -1143,6 +1132,15 @@
+ 		d = next;
+ 	}
+ 	ExitMcli ();
++	PostExitMcli ();
++	nc_lock_list ();
++	netceiver_info_list_t *nc_list = nc_get_list ();
++	if (nc_list) {
++		for (int n = 0; n < nc_list->nci_num; n++) {
++			nc_list->nci[n].lastseen = 0;
++		}
++	}
++	nc_unlock_list ();
+ 	memset (m_tuner_pool, 0, sizeof(tuner_pool_t)*TUNER_POOL_MAX);
+ 	for(int i=0; i<TUNER_POOL_MAX; i++) {
+ 		m_tuner_pool[i].type = -1;
+@@ -1150,12 +1148,12 @@
+ 	for(int i=0; i<CAM_POOL_MAX; i++) {
+ 		m_cam_pool[i].max = -1;
+ 	}
++	PreInitMcli ();
+ 	InitMcli ();
+ 	for (cMcliDeviceObject * d = m_devs.First (); d; d = m_devs.Next (d)) {
+ 		d->d ()->InitMcli ();
+ 	}
+ 	Unlock();
+-	usleep(3*1000*1000);
+ 	UpdateDevices();
+ }
+ 
+@@ -1293,7 +1291,8 @@
+ 	// Return help text for SVDRP commands this plugin implements
+ 	static const char *HelpPages[] = {
+                 "GETTC\n"        "    List available tuners.",
+-		"REINIT [dev]\n" "    Reinitalize the plugin on a certain network device - e.g.: plug mcli REINIT eth0",
++		"IFACE\n"        "    Show active NetCeiver interface.",
++		"REINIT [dev]\n" "    Reinitialize the plugin on a certain network device (or none) - e.g.: plug mcli REINIT eth0",
+ 		NULL
+ 	};
+ 	return HelpPages;
+@@ -1311,12 +1310,29 @@
+ 
+ 	// Process SVDRP commands this plugin implements
+ 
++	if (strcasecmp (Command, "IFACE") == 0) {
++		return cString::sprintf ("iface=%s active=%d tuners=%d",
++		                         m_cmd.iface[0] ? m_cmd.iface : "none",
++		                         m_recv_init_done, TunerCount ());
++	}
+ 	if (strcasecmp (Command, "REINIT") == 0) {
+-		if (Option && (strncmp (Option, "eth", 3) || strncmp (Option, "br", 2))) {
+-			strncpy (m_cmd.iface, (char *) Option, IFNAMSIZ - 1);
++		if (Option && *Option) {
++			while (*Option == ' ' || *Option == '\t') Option++;
++			char dev[IFNAMSIZ];
++			size_t k = 0;
++			while (Option[k] && Option[k] != ' ' && Option[k] != '\t' && Option[k] != '\r' && Option[k] != '\n' && k + 1 < sizeof(dev)) {
++				dev[k] = Option[k];
++				k++;
++			}
++			dev[k] = '\0';
++			if (!strcmp (dev, "none") || !strncmp (dev, "eth", 3) || !strncmp (dev, "en", 2) || !strncmp (dev, "br", 2)) {
++				snprintf (m_cmd.iface, sizeof (m_cmd.iface), "%s", dev);
++			}
+ 		}
++		isyslog ("mcli::SVDRPCommand: REINIT iface='%s'", m_cmd.iface[0] ? m_cmd.iface : "none");
+ 		reconfigure ();
+-		return cString ("Mcli-plugin: reconfiguring...");
++		return cString::sprintf ("Mcli-plugin: iface=%s active=%d",
++		                         m_cmd.iface[0] ? m_cmd.iface : "none", m_recv_init_done);
+ 	}
+         else if (strcasecmp(Command, "GETTC") == 0)
+         {
+diff -ruN mcli-base/mcli.h mcli-new/mcli.h
+--- a/mcli.h	2025-08-05 17:32:39.000000000 +0200
++++ b/mcli.h	2026-12-27 00:07:09.318572871 +0100
+@@ -139,7 +139,7 @@
+ 	}
+ 	virtual const char *MainMenuEntry (void)
+ 	{
+-		return MCLI_MAINMENU_DESCRIPTION;
++		return tr (MCLI_MAINMENU_DESCRIPTION);
+ 	}
+ 	virtual cOsdObject *MainMenuAction (void);
+ 	virtual cMenuSetupPage *SetupMenu (void);
+diff -ruN mcli-base/po/de_DE.po mcli-new/po/de_DE.po
+--- a/po/de_DE.po	2025-08-05 17:32:39.000000000 +0200
++++ b/po/de_DE.po	2026-12-27 00:07:09.318572871 +0100
+@@ -85,3 +85,6 @@
+ #, c-format
+ msgid "Module '%s' removed"
+ msgstr "'%s'-Modul entfernt"
++
++msgid "Common Interface"
++msgstr "CI-Modul"

@@ -1,0 +1,551 @@
+#!/bin/sh
+# Abschaltbefehl für VDR 2.8.4 (-s /usr/bin/vdr-shutdown).
+# Aufruf durch VDR (detached):
+#   vdr-shutdown <WakeupEpochUTC> <DeltaSek> <Kanal> <Titel> <UserShutdown>
+#
+# Ablauf (strikte Gesamtgrenze <= 20 Sekunden, kein Schritt darf hängen):
+#   1. Bei geplantem Timer ($1 > 0): AVR-Weckzeit setzen UND zurücklesen
+#      (bis zu 3 Versuche, relativ in UTC-Sekunden, >7 Tage & Zeitumstellung sicher).
+#      Gelingt es nicht: eingeschaltet bleiben (VDR läuft weiter, kein vdr.shutdown!),
+#      Bild und Front dunkel schalten, Meldung beim nächsten Tastendruck.
+#   2. Erst nach bestätigtem Wecker (oder ohne Timer): /run/vdr.shutdown anlegen
+#      (avg-watchdog hält 30-s-Frist + Hardwarewächter aktiv!), VDR sauber beenden.
+#   3. CMOS-Uhr (UTC) sichern (max. 2 s).
+#   4. eHD-Karte sauber stoppen: ehd-ctl stop (max. 3 s).
+#   5. Datenträger zeitbegrenzt synchronisieren und aushängen (max. 3 s).
+#   6. Wake-on-LAN auf $LAN_NIC setzen (max. 1 s).
+#   7. avgpanel ordentlich beenden (Frontlicht/LED/LCD aus, max. 2 s).
+#   8. Begrenztes sync + poweroff -f (im Labor mit AVG_SHUTDOWN_DRYRUN=1 nur Protokoll).
+set -u
+export TZ="CET-1CEST,M3.5.0/2,M10.5.0/3"
+
+BOOT_AHEAD=300
+MIN_WAKE_DELAY=60
+WAKE_RETRIES=${AVG_WAKE_RETRIES:-3}
+
+AVGPANEL_BIN=${AVGPANEL_BIN:-/usr/bin/avgpanel}
+RUN_DIR=${AVGPANEL_RUN_DIR:-/run/avgpanel}
+VDR_PID_FILE=${VDR_PID_FILE:-/run/vdr/vdr.pid}
+VDR_RUN_PID_FILE=${VDR_RUN_PID_FILE:-/run/vdr/vdr-run.pid}
+SHUTDOWN_FLAG=${VDR_SHUTDOWN_FLAG:-/run/vdr.shutdown}
+LOCK_DIR=${SHUTDOWN_LOCK_DIR:-/run/vdr-shutdown.lock}
+EHD_CTL_BIN=${EHD_CTL_BIN:-/usr/bin/ehd-ctl}
+ETHTOOL_BIN=${ETHTOOL_BIN:-/usr/sbin/ethtool}
+HWCLOCK_BIN=${HWCLOCK_BIN:-hwclock}
+DUMPE2FS_BIN=${DUMPE2FS_BIN:-/usr/sbin/dumpe2fs}
+LAN_NIC_FILE=${LAN_NIC_FILE:-/run/net.lan}
+WOL_CONF_FILE=${WOL_CONF_FILE:-/run/wol.conf}
+SVDRP_PORT=${VDR_SVDRP_PORT:-26419}
+ARCHIVE_DEV_FILE=${ARCHIVE_DEV_FILE:-/run/archive.dev}
+UMOUNT_TARGETS=${AVG_UMOUNT_TARGETS:-"/aufnahme/vdr-video/NAS /run/vdr/video/NAS /run/avg-nas /run/archiv-378-ro/plan /run/archiv-378-ro/video /aufnahme"}
+MAX_TOTAL_SEC=${AVG_SHUTDOWN_MAX_SEC:-19}
+DRYRUN=${AVG_SHUTDOWN_DRYRUN:-0}
+SHUTDOWN_ACTION=${AVG_SHUTDOWN_ACTION:-poweroff}
+RESULT_FILE=${AVG_SHUTDOWN_RESULT:-}
+
+if [ -r /run/mock_ehd.env ]; then
+    # shellcheck disable=SC1091
+    . /run/mock_ehd.env
+fi
+
+WAKEUP_UTC=${1:-0}
+DELTA_ARG=${2:-0}
+CHANNEL_ARG=${3:-0}
+TITLE_ARG=${4:-}
+USER_ARG=${5:-0}
+
+now_mono() {
+    awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s
+}
+
+START_S=$(now_mono)
+DEADLINE_S=$((START_S + MAX_TOTAL_SEC))
+
+rem_sec() {
+    cap=$1
+    cur=$(now_mono)
+    rem=$((DEADLINE_S - cur))
+    if [ "$rem" -lt 1 ]; then
+        echo 0
+    elif [ "$rem" -gt "$cap" ]; then
+        echo "$cap"
+    else
+        echo "$rem"
+    fi
+}
+
+log_msg() {
+    el=$(( $(now_mono) - START_S ))
+    msg="[shutdown +${el}s] $*"
+    printf '%s\n' "$msg"
+    printf '%s\n' "$msg" >>/run/log/boot.log 2>/dev/null || :
+    if [ -w /dev/console ] && [ "$DRYRUN" != "1" ]; then
+        printf '%s\n' "$msg" >/dev/console 2>/dev/null || :
+    fi
+    logger -t vdr-shutdown "$*" 2>/dev/null || :
+}
+
+short_sleep() {
+    sleep 0.1 2>/dev/null || usleep 100000 2>/dev/null || sleep 1
+}
+
+# Zeitbegrenzte Ausführung eines Befehls (blockiert selbst bei D-State nicht ewig)
+run_bounded() {
+    max_s=$1
+    shift
+    [ "$max_s" -ge 1 ] || return 1
+    "$@" >/dev/null 2>&1 &
+    bpid=$!
+    end_s=$(( $(now_mono) + max_s ))
+    while kill -0 "$bpid" 2>/dev/null; do
+        if [ "$(now_mono)" -ge "$end_s" ]; then
+            kill -TERM "$bpid" 2>/dev/null || :
+            short_sleep
+            kill -KILL "$bpid" 2>/dev/null || :
+            return 124
+        fi
+        short_sleep
+    done
+    wait "$bpid" 2>/dev/null
+    return $?
+}
+
+# Einzelinstanz-Sperre (verhindert parallele Doppelausführung)
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    log_msg "Bereits aktiv ($LOCK_DIR vorhanden), Ende."
+    exit 0
+fi
+cleanup_lock() {
+    rmdir "$LOCK_DIR" 2>/dev/null || :
+}
+trap cleanup_lock EXIT
+
+log_msg "Start: wakeup=$WAKEUP_UTC delta=$DELTA_ARG kanal=$CHANNEL_ARG user=$USER_ARG"
+
+# Kurz warten, damit VDR nach SystemExec() Setup.NextWakeupTime in setup.conf schreibt
+sleep 0.2 2>/dev/null || usleep 200000 2>/dev/null || :
+
+# 1. AVR-Weckzeit VOR dem Stoppen von VDR setzen und zurücklesen (oder löschen)
+now_utc=${SHUTDOWN_NOW_EPOCH:-$(date +%s)}
+wake_status="skip"
+wake_delay=0
+wake_out=""
+has_timer=0
+
+case "$WAKEUP_UTC" in
+    ''|0|*[!0-9]*)
+        has_timer=0
+        if [ -x "$AVGPANEL_BIN" ] && [ -S "$RUN_DIR/wecker" ]; then
+            t_wk=$(rem_sec 3)
+            if [ "$t_wk" -ge 1 ]; then
+                wake_out=$(timeout "$t_wk" "$AVGPANEL_BIN" --ctl-sock "$RUN_DIR/wecker" --clear-wakeup 2>&1 || true)
+                case "$wake_out" in *wakeup=cleared*) wake_status="cleared" ;; *) wake_status="err" ;; esac
+            fi
+        else
+            wake_status="no-panel"
+        fi
+        ;;
+    *)
+        has_timer=1
+        # Falls VDR bei erzwungenem Ausschalten (< MinEventTimeout, Standard 30 min)
+        # den echten naechsten Timer verworfen und durch Now+MinEventTimeout ersetzt
+        # hat (shutdown.c:257 -> Kanal=0), den echten Timer per SVDRP NEXT abs holen.
+        if [ "$CHANNEL_ARG" = "0" ] && [ "${AVG_SKIP_SVDRP_NEXT:-0}" != "1" ]; then
+            sv_next=$({ printf 'NEXT abs\r\n'; short_sleep; printf 'QUIT\r\n'; } | timeout 2 nc -w 1 127.0.0.1 "$SVDRP_PORT" 2>/dev/null | tr -d '\r' | awk '/^250 /{print $3; exit}' || :)
+            case "$sv_next" in
+                ''|*[!0-9]*) ;;
+                *)
+                    if awk -v r="$sv_next" -v n="$now_utc" -v w="$WAKEUP_UTC" 'BEGIN{exit !(r > n && r < w)}'; then
+                        log_msg "VDR-Weckzeit ($WAKEUP_UTC, MinEventTimeout) auf echten Timer ($sv_next) vorgezogen"
+                        WAKEUP_UTC="$sv_next"
+                    fi
+                    ;;
+            esac
+        fi
+        wake_delay=$(awk -v w="$WAKEUP_UTC" -v n="$now_utc" -v a="$BOOT_AHEAD" -v m="$MIN_WAKE_DELAY" 'BEGIN{
+            d = w - n - a
+            if (d < m) d = m
+            printf "%.0f\n", d
+        }')
+        wake_status="err"
+        try=1
+        while [ "$try" -le "$WAKE_RETRIES" ]; do
+            t_wk=$(rem_sec 4)
+            [ "$t_wk" -ge 1 ] || break
+            if [ -x "$AVGPANEL_BIN" ] && [ -S "$RUN_DIR/wecker" ]; then
+                wake_out=$(timeout "$t_wk" "$AVGPANEL_BIN" --ctl-sock "$RUN_DIR/wecker" --set-wakeup "$wake_delay" 2>&1 || true)
+                case "$wake_out" in
+                    *wakeup=ok*verified=1*)
+                        wake_status="set"
+                        break
+                        ;;
+                esac
+            else
+                wake_status="no-panel"
+            fi
+            log_msg "Wecker-Versuch $try/$WAKE_RETRIES fehlgeschlagen (${wake_out:-keine Antwort})"
+            try=$((try + 1))
+            [ "$try" -le "$WAKE_RETRIES" ] && sleep 0.5 2>/dev/null || :
+        done
+        ;;
+esac
+log_msg "Wecker=$wake_status delay=${wake_delay}s (${wake_out:-keine Antwort})"
+
+# Bei geplantem Timer und fehlgeschlagenem Wecker: EINGESCHALTET BLEIBEN, Bild & Front dunkel!
+if [ "$has_timer" = "1" ] && [ "$wake_status" != "set" ]; then
+    log_msg "FEHLER: Wecker nicht bestaetigt – Box bleibt eingeschaltet (Bild/Front dunkel, Meldung bei Tastendruck)"
+    mkdir -p "$RUN_DIR" 2>/dev/null || :
+    printf 'Wecker nicht gesetzt - Box blieb fuer geplante Aufnahme eingeschaltet\n' >"$RUN_DIR/dark_standby.msg" 2>/dev/null || :
+    if [ -x "$AVGPANEL_BIN" ] && [ -S "$RUN_DIR/wecker" ]; then
+        timeout 3 "$AVGPANEL_BIN" --ctl-sock "$RUN_DIR/wecker" --dark-standby 1 >/dev/null 2>&1 || :
+    fi
+    printf '1\n' >"$RUN_DIR/dark_standby" 2>/dev/null || :
+    ehd_dark="skip"
+    if [ "${AVG_SKIP_EHD:-0}" != "1" ] && [ -x "$EHD_CTL_BIN" ]; then
+        if timeout 3 "$EHD_CTL_BIN" dunkel >/dev/null 2>&1; then
+            ehd_dark="ok"
+        else
+            ehd_dark="err"
+        fi
+    fi
+    # Ton stumm schalten, falls noch nicht stumm
+    vol_st=$(printf 'VOLU\r\nQUIT\r\n' | timeout 2 nc -w 1 127.0.0.1 26419 2>/dev/null | tr -d '\r' || :)
+    case "$vol_st" in
+        *mute*) ;;
+        *250*)
+            printf 'VOLU mute\r\nQUIT\r\n' | timeout 2 nc -w 1 127.0.0.1 26419 >/dev/null 2>&1 || :
+            : >"$RUN_DIR/dark_standby.muted" 2>/dev/null || :
+            ;;
+    esac
+    elapsed=$(( $(now_mono) - START_S ))
+    if [ -n "$RESULT_FILE" ]; then
+        {
+            printf 'aborted=wake_failed\n'
+            printf 'dark_standby=1\n'
+            printf 'wakeup_utc=%s\n' "$WAKEUP_UTC"
+            printf 'now_utc=%s\n' "$now_utc"
+            printf 'wake_delay=%s\n' "$wake_delay"
+            printf 'wake_status=%s\n' "$wake_status"
+            printf 'wake_out=%s\n' "$wake_out"
+            printf 'ehd_dark=%s\n' "$ehd_dark"
+            printf 'elapsed=%s\n' "$elapsed"
+        } >"$RESULT_FILE"
+    fi
+    exit 1
+fi
+
+# 2. Ab hier echtes Herunterfahren: Shutdown-Flag setzen (avg-watchdog startet 30-s-Frist) & VDR stoppen
+mkdir -p "$(dirname "$SHUTDOWN_FLAG")" 2>/dev/null || :
+printf '%s\n' "$SHUTDOWN_ACTION" >"${SHUTDOWN_FLAG}.tmp" 2>/dev/null && mv -f "${SHUTDOWN_FLAG}.tmp" "$SHUTDOWN_FLAG" 2>/dev/null || : >"$SHUTDOWN_FLAG"
+
+pid_alive() {
+    p=$1
+    [ -n "$p" ] || return 1
+    kill -0 "$p" 2>/dev/null || return 1
+    if [ -r "/proc/$p/stat" ]; then
+        st=$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null || :)
+        [ "$st" = "Z" ] && return 1
+    fi
+    return 0
+}
+
+vdr_stopped=1
+if [ -r "$VDR_RUN_PID_FILE" ]; then
+    sup_pid=$(cat "$VDR_RUN_PID_FILE" 2>/dev/null || :)
+    case "$sup_pid" in
+        ''|*[!0-9]*) ;;
+        *) kill -TERM "$sup_pid" 2>/dev/null || : ;;
+    esac
+fi
+
+if [ -r "$VDR_PID_FILE" ]; then
+    vdr_pid=$(cat "$VDR_PID_FILE" 2>/dev/null || :)
+    case "$vdr_pid" in
+        ''|*[!0-9]*) vdr_pid="" ;;
+    esac
+    if [ -n "$vdr_pid" ] && pid_alive "$vdr_pid"; then
+        vdr_stopped=0
+        kill -TERM "$vdr_pid" 2>/dev/null || :
+        lim=$(rem_sec 5)
+        step_end=$(( $(now_mono) + lim ))
+        while [ "$(now_mono)" -lt "$step_end" ]; do
+            if ! pid_alive "$vdr_pid"; then
+                vdr_stopped=1
+                break
+            fi
+            short_sleep
+        done
+        if [ "$vdr_stopped" = "0" ] && pid_alive "$vdr_pid"; then
+            log_msg "VDR (PID $vdr_pid) reagiert nicht auf SIGTERM, sende SIGKILL"
+            kill -KILL "$vdr_pid" 2>/dev/null || :
+            short_sleep
+            pid_alive "$vdr_pid" || vdr_stopped=1
+        fi
+    fi
+fi
+log_msg "VDR gestoppt=$vdr_stopped"
+web_pids=""
+for pf in /run/avgphone-run.pid /run/avgphone.pid /run/avgphone-nas.pid; do
+    if [ -r "$pf" ]; then
+        wp=$(cat "$pf" 2>/dev/null || :)
+        case "$wp" in ''|*[!0-9]*) continue ;; esac
+        if pid_alive "$wp"; then
+            kill -TERM "$wp" 2>/dev/null || :
+            web_pids="$web_pids $wp"
+        fi
+    fi
+done
+if [ -n "$web_pids" ]; then
+    w_end=$(( $(now_mono) + 2 ))
+    while [ "$(now_mono)" -lt "$w_end" ]; do
+        any_w=0
+        for wp in $web_pids; do pid_alive "$wp" && any_w=1 && break; done
+        [ "$any_w" = "0" ] && break
+        short_sleep
+    done
+    for wp in $web_pids; do pid_alive "$wp" && kill -KILL "$wp" 2>/dev/null || :; done
+fi
+
+# 3. CMOS-Uhr (UTC) sichern, falls Zeit plausibel (>= 2024-01-01) und RTC vorhanden
+cmos_status="skip"
+t_hw=$(rem_sec 2)
+if [ "$t_hw" -ge 1 ] && [ "${AVG_SKIP_HWCLOCK:-0}" != "1" ]; then
+    if [ -c /dev/rtc0 ] || [ -c /dev/rtc ] || [ "${AVG_FORCE_HWCLOCK:-0}" = "1" ]; then
+        if awk -v n="$now_utc" 'BEGIN{exit !(n >= 1704067200)}'; then
+            if timeout "$t_hw" "$HWCLOCK_BIN" -w -u >/dev/null 2>&1; then
+                cmos_status="ok"
+            else
+                cmos_status="err"
+            fi
+        fi
+    fi
+fi
+log_msg "CMOS-UTC=$cmos_status"
+
+# 4. eHD-Karte sauber stoppen (ehd-ctl stop, ohne hd_shutdown=1)
+ehd_status="skip"
+t_ehd=$(rem_sec 3)
+if [ "$t_ehd" -ge 1 ] && [ "${AVG_SKIP_EHD:-0}" != "1" ] && [ -x "$EHD_CTL_BIN" ]; then
+    if timeout "$t_ehd" "$EHD_CTL_BIN" stop >/dev/null 2>&1; then
+        ehd_status="ok"
+    else
+        ehd_status="err"
+    fi
+fi
+log_msg "eHD-Stopp=$ehd_status"
+
+# 4b. Probebetrieb: sauberen Zyklus zaehlen + ADV --once fuer Folgestart setzen, Protokolle sichern (Review 5 Befunde 3 & 4)
+if [ "${AVG_SKIP_UMOUNT:-0}" != "1" ] && grep -q ' /aufnahme ext4 rw,' /proc/mounts 2>/dev/null; then
+    if [ -r /run/boot.pending ] && [ "$(cat /run/boot.pending 2>/dev/null || echo 0)" = "1" ] && \
+       [ -f /run/bestaetigt ] && [ -f /aufnahme/vdr/boot-probe.state ] && [ ! -L /aufnahme/vdr/boot-probe.state ]; then
+        p_slot=$(awk -F= '$1=="slot"{print $2}' /aufnahme/vdr/boot-probe.state 2>/dev/null | tr -d '\r\n')
+        p_disq=$(awk -F= '$1=="disqualified"{print $2}' /aufnahme/vdr/boot-probe.state 2>/dev/null | tr -d '\r\n')
+        p_comm=$(awk -F= '$1=="committed"{print $2}' /aufnahme/vdr/boot-probe.state 2>/dev/null | tr -d '\r\n')
+        p_gp=$(awk -F= '$1=="good_probes"{print $2}' /aufnahme/vdr/boot-probe.state 2>/dev/null | tr -d '\r\n')
+        p_hs=$(awk -F= '$1=="healthy_sec"{print $2}' /aufnahme/vdr/boot-probe.state 2>/dev/null | tr -d '\r\n')
+        p_st=$(awk -F= '$1=="stalls_after_start"{print $2}' /aufnahme/vdr/boot-probe.state 2>/dev/null | tr -d '\r\n')
+        p_cc=$(awk -F= '$1=="clean_cycles"{print $2}' /aufnahme/vdr/boot-probe.state 2>/dev/null | tr -d '\r\n')
+        cur_slot=$(cat /run/boot.slot 2>/dev/null || echo "")
+        case "${p_gp:-0}" in ''|*[!0-9]*) p_gp=0 ;; esac
+        case "${p_cc:-0}" in ''|*[!0-9]*) p_cc=0 ;; esac
+        if [ -n "$cur_slot" ] && [ "$p_slot" = "$cur_slot" ] && [ "$p_disq" = "0" ] && [ "$p_comm" = "0" ] && [ "$p_gp" -ge 1 ]; then
+            bdev=$(cat /run/boot.dev 2>/dev/null || :)
+            bdisk=$(cat /run/boot.disk 2>/dev/null || :)
+            once_armed=0
+            if [ -n "$bdev" ] && [ -b "$bdev" ] && [ -n "$bdisk" ]; then
+                if blockdev --setrw "/dev/$bdisk" 2>/dev/null && blockdev --setrw "$bdev" 2>/dev/null; then
+                    mkdir -p /run/boot-commit 2>/dev/null || :
+                    if mount -t vfat -o rw,sync,dirsync,codepage=437,iocharset=iso8859-1,nosuid,nodev,noexec "$bdev" /run/boot-commit 2>/dev/null; then
+                        ld_f="/run/boot-commit/ldlinux.sys"
+                        [ -f /run/boot-commit/LDLINUX.SYS ] && ld_f="/run/boot-commit/LDLINUX.SYS"
+                        if timeout 3 /usr/bin/avg-bootctl set-once "$ld_f" "$cur_slot" >/dev/null 2>&1; then
+                            once_armed=1
+                        fi
+                        sync 2>/dev/null || :
+                        umount /run/boot-commit 2>/dev/null || :
+                    fi
+                    blockdev --flushbufs "$bdev" 2>/dev/null || :
+                    blockdev --setro "$bdev" 2>/dev/null || :
+                fi
+            fi
+            if [ "$once_armed" = "1" ]; then
+                new_cc=$((p_cc + 1))
+                {
+                    printf 'slot=%s\n' "$cur_slot"
+                    printf 'healthy_sec=%s\n' "${p_hs:-0}"
+                    printf 'good_probes=%s\n' "$p_gp"
+                    printf 'stalls_after_start=%s\n' "${p_st:-0}"
+                    printf 'clean_cycles=%d\n' "$new_cc"
+                    printf 'disqualified=0\n'
+                    printf 'disqualify_reason=none\n'
+                    printf 'committed=0\n'
+                    printf 'updated=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo ?)"
+                } >/aufnahme/vdr/boot-probe.state.tmp.$$ 2>/dev/null && sync && mv -f /aufnahme/vdr/boot-probe.state.tmp.$$ /aufnahme/vdr/boot-probe.state && sync || rm -f /aufnahme/vdr/boot-probe.state.tmp.$$ 2>/dev/null || :
+                log_msg "Probebetrieb: clean_cycles=$new_cc gespeichert & ADV --once $cur_slot fuer Folgestart gesetzt"
+            fi
+        fi
+    fi
+    # Bei geordnetem Ausschalten eines bestaetigten Systems mit gestopptem VDR Zaehler zuruecksetzen
+    if [ "$(cat /run/boot.pending 2>/dev/null || echo 0)" = "0" ] && [ "$vdr_stopped" = "1" ] && [ -d /aufnahme/vdr ]; then
+        cur_slot=$(cat /run/boot.slot 2>/dev/null || echo "none")
+        {
+            printf 'slot=%s\n' "$cur_slot"
+            printf 'unhealthy_streak=0\n'
+            printf 'updated=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo ?)"
+        } >/aufnahme/vdr/boot-health.state.tmp.$$ 2>/dev/null && sync && mv -f /aufnahme/vdr/boot-health.state.tmp.$$ /aufnahme/vdr/boot-health.state && sync || rm -f /aufnahme/vdr/boot-health.state.tmp.$$ 2>/dev/null || :
+    fi
+    if [ -x /usr/bin/avg-boot-log-save ]; then
+        timeout 3 /usr/bin/avg-boot-log-save "shutdown:$SHUTDOWN_ACTION" >/dev/null 2>&1 || :
+    fi
+fi
+
+# 5. Bind-Mounts & NAS VOR /aufnahme loesen, ext4 sauber schliessen und pruefen (Befund 3!)
+umount_status="clean"
+ext4_closed_clean="skip"
+if [ "${AVG_SKIP_UMOUNT:-0}" != "1" ]; then
+    t_sy=$(rem_sec 2)
+    [ "$t_sy" -ge 1 ] && run_bounded "$t_sy" sync || umount_status="sync-timeout"
+    extra_binds=$(awk '$2 ~ /^\/run\/archiv-378-ro\// { print $2 }' /proc/mounts 2>/dev/null | sort -r || :)
+    all_targets="$extra_binds $UMOUNT_TARGETS"
+    for m in $all_targets; do
+        [ -n "$m" ] || continue
+        grep -q " $m " /proc/mounts 2>/dev/null || continue
+        released=0
+        for try in 1 2 3 4; do
+            t_um=$(rem_sec 1)
+            [ "$t_um" -ge 1 ] || break
+            if run_bounded "$t_um" umount "$m"; then
+                if ! grep -q " $m " /proc/mounts 2>/dev/null; then
+                    released=1
+                    break
+                fi
+            fi
+            usleep 150000 2>/dev/null || :
+        done
+        if [ "$released" = "0" ] && grep -q " $m " /proc/mounts 2>/dev/null; then
+            log_msg "WARNUNG: umount $m gescheitert – versuche remount,ro"
+            t_rm=$(rem_sec 1)
+            [ "$t_rm" -ge 1 ] && run_bounded "$t_rm" mount -o remount,ro "$m" || :
+            umount_status="ro-fallback"
+        fi
+    done
+    t_sy2=$(rem_sec 2)
+    [ "$t_sy2" -ge 1 ] && run_bounded "$t_sy2" sync || umount_status="sync-timeout"
+
+    arch_dev=""
+    [ -r "$ARCHIVE_DEV_FILE" ] && arch_dev=$(cat "$ARCHIVE_DEV_FILE" 2>/dev/null || :)
+    if [ -n "$arch_dev" ] && [ -b "$arch_dev" ]; then
+        if grep -q "^${arch_dev} " /proc/mounts 2>/dev/null; then
+            umount_status="still-mounted"
+            ext4_closed_clean="no"
+            log_msg "FEHLER: Archivgeraet $arch_dev ist beim Ausschalten noch eingehaengt!"
+        else
+            run_bounded 1 blockdev --flushbufs "$arch_dev" || log_msg "WARNUNG: blockdev --flushbufs $arch_dev fehlgeschlagen"
+            run_bounded 1 blockdev --setro "$arch_dev" || log_msg "WARNUNG: blockdev --setro $arch_dev fehlgeschlagen"
+            if [ -x "$DUMPE2FS_BIN" ]; then
+                t_df=$(rem_sec 2)
+                if [ "$t_df" -ge 1 ]; then
+                    d_out=$(timeout "$t_df" "$DUMPE2FS_BIN" -h "$arch_dev" 2>&1 || true)
+                    d_state=$(printf '%s\n' "$d_out" | awk -F: '/^Filesystem state:/{sub(/^[ \t]+/, "", $2); print $2; exit}')
+                    d_feat=$(printf '%s\n' "$d_out" | awk -F: '/^Filesystem features:/{sub(/^[ \t]+/, "", $2); print $2; exit}')
+                    case " $d_feat " in
+                        *" needs_recovery "*)
+                            umount_status="dirty-journal"
+                            ext4_closed_clean="no"
+                            log_msg "FEHLER: Archiv $arch_dev hat nach umount noch needs_recovery (state=${d_state:-?})!"
+                            ;;
+                        *)
+                            if [ "$d_state" = "clean" ]; then
+                                ext4_closed_clean="yes"
+                                log_msg "Archiv $arch_dev nachweislich sauber geschlossen (ext4 state=clean, kein offenes Journal)"
+                            else
+                                umount_status="dirty-state"
+                                ext4_closed_clean="no"
+                                log_msg "FEHLER: Archiv $arch_dev nach umount nicht sauber (state=${d_state:-?})!"
+                            fi
+                            ;;
+                    esac
+                fi
+            fi
+        fi
+    fi
+fi
+log_msg "Speicher=$umount_status ext4_clean=$ext4_closed_clean"
+
+# 6. Wake-on-LAN auf $LAN_NIC setzen
+wol_status="skip"
+wol_mode="g"
+if [ -r "$WOL_CONF_FILE" ] && grep -qx '0' "$WOL_CONF_FILE" 2>/dev/null; then
+    wol_mode="d"
+fi
+t_wol=$(rem_sec 1)
+if [ "$t_wol" -ge 1 ] && [ "${AVG_SKIP_WOL:-0}" != "1" ] && [ -x "$ETHTOOL_BIN" ] && [ -r "$LAN_NIC_FILE" ]; then
+    lan_nic=$(cat "$LAN_NIC_FILE" 2>/dev/null || :)
+    if [ -n "$lan_nic" ]; then
+        if timeout "$t_wol" "$ETHTOOL_BIN" -s "$lan_nic" wol "$wol_mode" >/dev/null 2>&1; then
+            wol_status="wol-$wol_mode"
+        else
+            wol_status="err"
+        fi
+    fi
+fi
+log_msg "WoL=$wol_status"
+
+# 7. avgpanel ordentlich beenden (Frontlicht/Standby-LED/Record-LED/LCD aus)
+panel_status="skip"
+if [ -d "$RUN_DIR" ]; then
+    : >"$RUN_DIR/panel.done" 2>/dev/null || :
+    panel_pid=""
+    if [ -r "$RUN_DIR/avgpanel.pid" ]; then
+        panel_pid=$(cat "$RUN_DIR/avgpanel.pid" 2>/dev/null || :)
+        case "$panel_pid" in ''|*[!0-9]*) panel_pid="" ;; esac
+    fi
+    if [ -n "$panel_pid" ] && pid_alive "$panel_pid"; then
+        panel_status="timeout"
+        lim=$(rem_sec 2)
+        step_end=$(( $(now_mono) + lim ))
+        while [ "$(now_mono)" -le "$step_end" ]; do
+            if [ ! -f "$RUN_DIR/avgpanel.pid" ] || ! pid_alive "$panel_pid"; then
+                panel_status="ok"
+                break
+            fi
+            short_sleep
+        done
+        if [ "$panel_status" != "ok" ] && pid_alive "$panel_pid"; then
+            kill -TERM "$panel_pid" 2>/dev/null || :
+            short_sleep
+        fi
+    else
+        panel_status="absent"
+    fi
+fi
+elapsed=$(( $(now_mono) - START_S ))
+log_msg "Panel=$panel_status Gesamt=${elapsed}s"
+
+if [ -n "$RESULT_FILE" ]; then
+    {
+        printf 'wakeup_utc=%s\n' "$WAKEUP_UTC"
+        printf 'now_utc=%s\n' "$now_utc"
+        printf 'wake_delay=%s\n' "$wake_delay"
+        printf 'wake_status=%s\n' "$wake_status"
+        printf 'wake_out=%s\n' "$wake_out"
+        printf 'vdr_stopped=%s\n' "$vdr_stopped"
+        printf 'cmos=%s\n' "$cmos_status"
+        printf 'ehd=%s\n' "$ehd_status"
+        printf 'umount=%s\n' "$umount_status"
+        printf 'ext4_clean=%s\n' "$ext4_closed_clean"
+        printf 'wol=%s\n' "$wol_status"
+        printf 'panel=%s\n' "$panel_status"
+        printf 'elapsed=%s\n' "$elapsed"
+    } >"$RESULT_FILE"
+fi
+
+if [ "$DRYRUN" = "1" ]; then
+    exit 0
+fi
+
+run_bounded 2 sync || :
+if [ "$SHUTDOWN_ACTION" = "reboot" ]; then
+    exec /bin/reboot -f
+fi
+exec /bin/poweroff -f

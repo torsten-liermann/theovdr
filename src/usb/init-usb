@@ -1,0 +1,247 @@
+#!/bin/sh
+# USB-Live- und Installations-Startskript (PID 1 fuer USBINST.ZST)
+# Grundsatz: Alle internen Festplatten bleiben beim Start strikt schreibgeschuetzt (ro).
+# Erst im Installationsassistenten nach doppelter Bestaetigung darf auf die Zielplatte geschrieben werden.
+export PATH=/bin:/sbin:/usr/sbin:/usr/bin
+export HOME=/root
+export TZ="CET-1CEST,M3.5.0/2,M10.5.0/3"
+export LANG="de_DE.UTF-8"
+export LC_ALL="de_DE.UTF-8"
+export LOCPATH="/usr/lib/locale"
+export GCONV_PATH="/usr/lib/gconv"
+export FONTCONFIG_FILE="/etc/fonts.conf"
+
+set -u
+
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t tmpfs -o mode=0755,size=128m tmpfs /run
+mount -t tmpfs -o mode=1777,size=96m tmpfs /tmp
+mkdir -p /run/log /run/vdr/cfg /run/vdr/cache /run/vdr/video /run/vdr-vtx /run/avgpanel /run/net /run/stillstand /run/usb-ro /run/probe-mnt /aufnahme
+mount -t tmpfs -o mode=0755,size=8m tmpfs /run/log
+mount -t tmpfs -o mode=0755,size=20m tmpfs /run/vdr-vtx
+chmod 0755 / /etc
+chmod 0700 /root
+echo 15 >/proc/sys/kernel/panic 2>/dev/null || :
+
+# Konsole fuer interaktive Ausgabe bestimmen (VGA tty1 oder serielle Konsole im Labor/QEMU)
+UI_TTY="/dev/tty1"
+if grep -qE '(console=ttyS0|vdr\.serial_ui=1)' /proc/cmdline 2>/dev/null && [ -c /dev/ttyS0 ]; then
+    UI_TTY="/dev/ttyS0"
+elif [ ! -c /dev/tty1 ]; then
+    UI_TTY="/dev/console"
+fi
+exec <"$UI_TTY" >"$UI_TTY" 2>&1
+
+# Optionaler Labor-Testmodus ueber Kernel-Kommandozeile (nur wenn QEMU/serial)
+if grep -qw 'vdr\.usb_shell=1' /proc/cmdline 2>/dev/null; then
+    USB_TEST_SHELL=1
+else
+    USB_TEST_SHELL=0
+fi
+
+[ -r /etc/produkt.env ] && . /etc/produkt.env
+PNAME="${PRODUKT_NAME_VERSION:-VDR}"
+PSUB="${PRODUKT_SUBTITLE:-}"
+
+syslogd -C512 -S
+klogd
+hostname reelbox
+ip link set lo up
+
+log_usb() {
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+    printf '[%s] %s\n' "$up" "$*" >>/run/log/boot.log 2>/dev/null || :
+}
+
+log_usb "$PNAME ($PSUB) USB-Start – Kernel $(uname -r)"
+[ -x /usr/bin/avg-hw-detect ] && /usr/bin/avg-hw-detect || :
+
+# Kernelmodule (SATA, IDE, USB-Stick, Tastatur, ext4, vfat, jfs, Netzwerk, Watchdog) laden
+mod_ok=0
+for mfile in /etc/modules /etc/modules-usb; do
+    [ -r "$mfile" ] || continue
+    while read -r m; do
+        [ -n "$m" ] || continue
+        case "$m" in \#*) continue ;; esac
+        insmod "/modules/$m" 2>/dev/null && mod_ok=$((mod_ok + 1)) || :
+    done <"$mfile"
+done
+log_usb "Kernelmodule geladen ($mod_ok)"
+
+# Kurz auf USB-Stick und interne Platten warten
+i=0
+usb_dev=""
+while [ "$i" -lt 80 ]; do
+    for p in $(blkid -o device 2>/dev/null || :); do
+        info=$(blkid "$p" 2>/dev/null || :)
+        case "$info" in
+            *'LABEL="VDR_USB"'*)
+                usb_dev="$p"
+                break
+                ;;
+        esac
+    done
+    [ -n "$usb_dev" ] && break
+    usleep 100000 2>/dev/null || sleep 0.1
+    i=$((i + 1))
+done
+
+# Alle physischen Blockgeraete zunaechst strikt schreibschuetzen!
+for sys in /sys/block/*; do
+    [ -e "$sys/size" ] || continue
+    name=${sys##*/}
+    case "$name" in loop*|ram*|zram*|dm-*|sr*) continue ;; esac
+    dev="/dev/$name"
+    [ -b "$dev" ] || continue
+    blockdev --setro "$dev" 2>/dev/null || :
+    for part in /dev/"${name}"[0-9]* /dev/"${name}"p[0-9]*; do
+        [ -b "$part" ] && blockdev --setro "$part" 2>/dev/null || :
+    done
+done
+
+if [ -n "$usb_dev" ] && [ -b "$usb_dev" ]; then
+    printf '%s\n' "$usb_dev" >/run/usb.dev
+    if mount -t vfat -o codepage=437,iocharset=iso8859-1,ro,nosuid,nodev,noexec "$usb_dev" /run/usb-ro 2>/dev/null; then
+        log_usb "USB-Startpartition $usb_dev lesend auf /run/usb-ro eingehaengt"
+    fi
+else
+    log_usb "WARNUNG: USB-Startpartition (LABEL=VDR_USB) nicht gefunden"
+fi
+
+# Frontblende & Reel-Fernbedienung starten (ttyS1 auf KT690/AVG II, ttyS2 auf 986LCD-M)
+panel_dev=$(cat /run/panel.dev 2>/dev/null || cat /run/hw.panel_dev 2>/dev/null || echo "/dev/ttyS1")
+if [ -x /usr/bin/avgpanel ]; then
+    /usr/bin/avgpanel --device "$panel_dev" --run-dir /run/avgpanel >/run/log/avgpanel.log 2>&1 &
+    log_usb "avgpanel gestartet (Geraet=$panel_dev)"
+fi
+
+# Optionaler Labor-Skript-Haken fuer automatisierte QEMU-Tests
+if [ -x /etc/usb-test-hook.sh ]; then
+    /etc/usb-test-hook.sh
+    rc=$?
+    sync
+    poweroff -f
+    exit "$rc"
+fi
+
+# Vorpruefung: Firmware lesend suchen, damit TV-Ausgabe ggf. schon im Assistenten aktiv wird
+if [ -x /usr/bin/usb-installer ]; then
+    /usr/bin/usb-installer --preload-firmware --usb-dir /run/usb-ro >/run/log/usb-preload.log 2>&1 || :
+fi
+
+if [ -s /fw/karte.bin ] && [ -x /usr/bin/ehd-ctl ]; then
+    has_ehd=0
+    for d in /sys/bus/pci/devices/*; do
+        [ -r "$d/vendor" ] && [ -r "$d/device" ] || continue
+        if [ "$(cat "$d/vendor" 2>/dev/null)" = "0x1905" ] && [ "$(cat "$d/device" 2>/dev/null)" = "0x8100" ]; then
+            has_ehd=1; break
+        fi
+    done
+    if [ "$has_ehd" = "1" ]; then
+        log_usb "HD-Karte + verifizierte Firmware gefunden – starte TV-Ausgabe"
+        timeout -k 3 45 /usr/bin/ehd-ctl boot /fw/karte.bin >/run/log/ehd.log 2>&1 && printf '1\n' >/run/usb.ehd_ready || :
+    fi
+fi
+
+# Startmodus aus Kernel-Kommandozeile
+USB_MODE="menu"
+if grep -qw 'vdr\.usb_mode=live' /proc/cmdline 2>/dev/null; then
+    USB_MODE="live"
+fi
+
+start_live_mode() {
+    log_usb "Starte Live-Modus vom USB-Stick (alle internen Platten bleiben strikt schreibgeschuetzt!)"
+    for sys in /sys/block/*; do
+        [ -e "$sys/size" ] || continue
+        name=${sys##*/}
+        case "$name" in loop*|ram*|zram*|dm-*|sr*) continue ;; esac
+        blockdev --setro "/dev/$name" 2>/dev/null || :
+        for part in /dev/"${name}"[0-9]* /dev/"${name}"p[0-9]*; do
+            [ -b "$part" ] && blockdev --setro "$part" 2>/dev/null || :
+        done
+    done
+
+    printf 'ram-fallback\n' >/run/storage.mode
+    printf 'usb-live\n' >/run/storage.reason
+    printf 'USB-Live-Betrieb aktiv – interne Festplatte bleibt unveraendert und schreibgeschuetzt\n' >/run/storage.notice
+    printf '/run/vdr/cfg\n' >/run/vdr.cfg_dir
+    printf '/run/vdr/video\n' >/run/vdr.video_dir
+    mount -t tmpfs -o "size=128m,mode=0755" tmpfs /run/vdr/video 2>/dev/null || :
+    mount -t tmpfs -o "size=32m,mode=0755" tmpfs /run/stillstand 2>/dev/null || :
+
+    cp -f /etc/vdr/setup.conf.factory /run/vdr/cfg/setup.conf 2>/dev/null || :
+    cp -f /etc/vdr/commands.conf /run/vdr/cfg/commands.conf 2>/dev/null || :
+    cp -f /etc/vdr/keymacros.conf /run/vdr/cfg/keymacros.conf 2>/dev/null || :
+    cp -f /etc/vdr/remote.conf /run/vdr/cfg/remote.conf 2>/dev/null || :
+    cp -f /etc/vdr/sources.conf /run/vdr/cfg/sources.conf 2>/dev/null || :
+    cp -f /etc/vdr/svdrphosts.conf /run/vdr/cfg/svdrphosts.conf 2>/dev/null || :
+    mkdir -p /run/vdr/cfg/plugins/streamdev-server /run/vdr/cfg/plugins/epgsearch /run/vdr/cfg/themes
+    cp -f /etc/vdr/plugins/streamdev-server/streamdevhosts.conf /run/vdr/cfg/plugins/streamdev-server/ 2>/dev/null || :
+    cp -f /etc/vdr/plugins/epgsearch/epgsearchmenu.conf /run/vdr/cfg/plugins/epgsearch/ 2>/dev/null || :
+    cp -f /etc/vdr/themes/* /run/vdr/cfg/themes/ 2>/dev/null || :
+    : >/run/vdr/cfg/channels.conf
+
+    if [ ! -s /fw/karte.bin ]; then
+        printf '1\n' >/run/avg.network_only
+        printf 'network-only\n' >/run/vdr/cfg/netzmodus
+        log_usb "Live-Modus ohne HD-Karten-Firmware -> Betriebsart 'Nur Netzwerk'"
+    else
+        printf '0\n' >/run/avg.network_only
+    fi
+
+    /usr/bin/avg-timesync || :
+    /usr/bin/net-setup || :
+    /usr/bin/vdr-run >/run/log/vdr-live.log 2>&1 &
+    vdr_pid=$!
+    /usr/bin/avgphone-run >/run/log/avgphone-live.log 2>&1 &
+    web_pid=$!
+
+    printf '\n====================================================================\n'
+    printf '  %s – Live-Betrieb vom USB-Stick gestartet\n' "$PNAME"
+    printf '  Alle internen Festplatten bleiben strikt unveraendert (nur lesend).\n'
+    if [ -s /run/avg.address ]; then
+        printf '  Web-App im Heimnetz: http://%s:8089/tv\n' "$(cat /run/avg.address)"
+    else
+        printf '  Web-App im Heimnetz: Port 8089 (wartet auf DHCP-Adresse)\n'
+    fi
+    if [ ! -s /fw/karte.bin ]; then
+        printf '  Hinweis: Keine HD-Karten-Firmware gefunden -> Modus "Nur Netzwerk".\n'
+    fi
+    printf '  Fuer die Installation auf Festplatte: Box neu starten mit USB-Stick.\n'
+    printf '  [Enter] fuer Rueckkehr ins USB-Menue.\n'
+    printf '====================================================================\n'
+    read -r _ || sleep 3600
+    kill -TERM "$web_pid" "$vdr_pid" 2>/dev/null || :
+    sleep 1
+}
+
+if [ "$USB_MODE" = "live" ]; then
+    start_live_mode
+fi
+
+# Interaktive Hauptschleife des USB-Assistenten
+while :; do
+    rc=0
+    /usr/bin/usb-installer --usb-dir /run/usb-ro || rc=$?
+    case "$rc" in
+        10)
+            start_live_mode
+            ;;
+        11)
+            printf '\nStarte ReelBox neu...\n'
+            sync
+            reboot -f
+            ;;
+        12)
+            printf '\nSchalte ReelBox aus...\n'
+            sync
+            poweroff -f
+            ;;
+        *)
+            printf '\nAssistent beendet (Code %d). Druecken Sie Enter fuer Neustart des Menues...\n' "$rc"
+            read -r _ || sleep 5
+            ;;
+    esac
+done

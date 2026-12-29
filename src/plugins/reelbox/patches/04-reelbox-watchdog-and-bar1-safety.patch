@@ -1,0 +1,2733 @@
+--- a/AudioPlayerHd.c	2022-06-06 07:58:30.000000000 +0200
++++ b/AudioPlayerHd.c	2026-12-27 01:30:57.427244217 +0100
+@@ -46,7 +46,7 @@
+     //--------------------------------------------------------------------------------------------------------------
+ 
+     AudioPlayerHd::AudioPlayerHd()
+-    :   hdPlayer_(HdCommChannel::hda->player[0]), frameNr_(0),
++    :   frameNr_(0),
+         freeze_(false), rawaudio_(false)
+     {
+         DEBUG_RB_AUDIO("called\n");
+@@ -106,23 +106,33 @@
+     void AudioPlayerHd::SetCorrectionBase(uint sampleRate)
+     {
+         DEBUG_RB_AUDIO("called\n");
++        if (!HdCommChannel::IsCardHealthy())
++            return;
++        HdCommChannel::ShmReadGuard guard;
++        if (!HdCommChannel::hda)
++            return;
+         unsigned long long correction_base = SyncClock::GetSysTime() * (sampleRate / 100);
+-        hdPlayer_.correction_base_low = LowWord(correction_base);
+-        hdPlayer_.correction_base_high = HighWord(correction_base);
++        HdCommChannel::hda->player[0].correction_base_low = LowWord(correction_base);
++        HdCommChannel::hda->player[0].correction_base_high = HighWord(correction_base);
+     }
+ 
+     void AudioPlayerHd::SynchronizeClock()
+     {
+-        uint time_high = hdPlayer_.clock_high;  //Order dependancy!
+-        uint time_low = hdPlayer_.clock_low;
++        if (!HdCommChannel::IsCardHealthy())
++            return;
++        HdCommChannel::ShmReadGuard guard;
++        if (!HdCommChannel::hda)
++            return;
++        uint time_high = HdCommChannel::hda->player[0].clock_high;
++        uint time_low = HdCommChannel::hda->player[0].clock_low;
+         ULLong time = LongVal(time_high, time_low);
+ 
+         clock_.SetClock(time);
+         time = clock_.GetClock();
+ 
+-        hdPlayer_.clock_low = 0;      //Order dependancy!
+-        hdPlayer_.clock_low =  LowWord(time);
+-        hdPlayer_.clock_high = HighWord(time);
++        HdCommChannel::hda->player[0].clock_low = 0;
++        HdCommChannel::hda->player[0].clock_low = LowWord(time);
++        HdCommChannel::hda->player[0].clock_high = HighWord(time);
+     }
+ 
+     #define SYNC_INITIAL_MS 100
+--- a/AudioPlayerHd.h	2022-06-06 07:58:30.000000000 +0200
++++ b/AudioPlayerHd.h	2026-12-27 01:30:57.435244205 +0100
+@@ -107,7 +107,6 @@
+         void SynchronizeClock();
+         void SynchronizeClockInitial();
+         SyncClock clock_;
+-        ::hd_player_t volatile &hdPlayer_; // Hd shared mem struct.
+         uint currentSampleRate_;
+         ULLong frameNr_;
+ 
+@@ -135,7 +134,16 @@
+         //int delay = frameNr_ - currentFrame; //linearly interpolated delay
+         //printf("-----AudioPlayerHd::currentFrame = %lld-------frameNr = %lld--------\n", currentFrame, frameNr_);
+         //printf("-----------------AudioPlayerHd::delay  = %d----------------------\n", delay);
+-        int alternative_delay = frameNr_ - hdPlayer_.current_frame; //simple delay  
++        if (!HdCommChannel::IsCardHealthy())
++            return 0;
++        unsigned int curFrame = 0;
++        {
++            HdCommChannel::ShmReadGuard guard;
++            if (!HdCommChannel::hda)
++                return 0;
++            curFrame = HdCommChannel::hda->player[0].current_frame;
++        }
++        int alternative_delay = frameNr_ - curFrame; //simple delay
+         //printf("-----------------AudioPlayerHd:: alternative_delay = %d----------------------\n", alternative_delay);
+ 
+         /*static int old_delay = 0;
+@@ -200,7 +208,7 @@
+         }
+         else
+         {
+-            return !freeze_;
++            return !freeze_ && HdCommChannel::chStream1.HasRoom(65536, 6);
+         }
+     }
+ 
+--- a/HdCommChannel.c	2026-12-27 01:30:57.411244241 +0100
++++ b/HdCommChannel.c	2026-12-27 01:56:24.341076658 +0100
+@@ -1,45 +1,27 @@
+ /***************************************************************************
+  *   Copyright (C) 2005 by Reel Multimedia                                 *
+- *                                                                         *
+- *                                                                         *
+- *   This program is free software; you can redistribute it and/or modify  *
+- *   it under the terms of the GNU General Public License as published by  *
+- *   the Free Software Foundation; either version 2 of the License, or     *
+- *   (at your option) any later version.                                   *
+- *                                                                         *
+- *   This program is distributed in the hope that it will be useful,       *
+- *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+- *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+- *   GNU General Public License for more details.                          *
+- *                                                                         *
+- *   You should have received a copy of the GNU General Public License     *
+- *   along with this program; if not, write to the                         *
+- *   Free Software Foundation, Inc.,                                       *
+- *   59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.             *
++ *   Non-blocking BAR1 channel access, lock-free watchdog, staged recovery.*
+  ***************************************************************************/
+ 
+-// HdCommChannel.c
+-
+ #include "logging.h"
+ #include "HdCommChannel.h"
+ #include "ReelBoxMenu.h"
+ #include "ReelBoxDevice.h"
+-#include "MyMutex.h"
+ #include "HdOsd.h"
+ #include "HdOsdProvider.h"
+-#include <cstring>
+-
+-#include <unistd.h>
+-#include <sys/types.h>
+-#include <sys/socket.h>
+-#include <netinet/in.h>
+-#include <netinet/ip.h>
++#include "hdshm_fb.h"
+ 
++#include <atomic>
++#include <cstring>
++#include <errno.h>
++#include <pthread.h>
++#include <signal.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+-
+-#define ALIGN_DOWN(v, a) ((v) & ~((a) - 1))
+-#define ALIGN_UP(v, a) ALIGN_DOWN((v) + (a) - 1, a)
++#include <sys/types.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
+ 
+ namespace Reel
+ {
+@@ -49,458 +31,1215 @@
+         static ::hdshm_area_t *hdaArea = NULL;
+         Channel chStream1;
+         Channel chOsd;
+-        int aspect_changed=0;
+-        int aspect_w=0;
+-        int aspect_h=0;
+-        int last_aspect_w;
+-        int last_aspect_h;
++        int aspect_changed = 0;
++        int aspect_w = 0, aspect_h = 0, last_aspect_w = 0, last_aspect_h = 0;
+ 
++        static pthread_rwlock_t g_shmRwLock = PTHREAD_RWLOCK_INITIALIZER;
++        static std::atomic<int> g_cardState(CARD_HEALTHY);
++        static std::atomic<bool> g_shuttingDown(false);
++        static std::atomic<bool> g_paused(false);
++        static std::atomic<bool> g_stillPicture(false);
++        static std::atomic<bool> g_playActive(false);
++        static std::atomic<bool> g_needRestore(false);
++        static std::atomic<int64_t> g_lastWaitingMs(0);
++        static std::atomic<unsigned> g_stallCount(0);
++        static std::atomic<unsigned> g_recoveryCount(0);
++
++        static pthread_mutex_t g_statMutex = PTHREAD_MUTEX_INITIALIZER;
++        static char g_lastStage[32] = "keine";
++
++        static std::atomic<unsigned> g_manualResetReqId(0);
++        static std::atomic<unsigned> g_manualResetDoneId(0);
++        static std::atomic<int> g_manualResetLastRc(0);
++        static char g_manualResetStage[16] = "auto";
++
++        static pthread_mutex_t g_wdMutex = PTHREAD_MUTEX_INITIALIZER;
++        static pthread_cond_t  g_wdCond, g_wdDoneCond;
++        static bool g_wdCondInit = false, g_wdRunning = false, g_wdExited = true, g_wdStop = false;
++        static pthread_t g_wdThread;
++
++        static void (*g_fbUnmapCb)() = NULL;
++        static void (*g_fbRemapCb)() = NULL;
++        static void (*g_fbRedrawCb)() = NULL;
++        static void (*g_osdRecoverCb)() = NULL;
++        static void (*g_videoSyncResetCb)() = NULL;
+ 
+-        //static void InitHda();
++        static int64_t mono_ms() NO_THROW
++        {
++            struct timespec t;
++            clock_gettime(CLOCK_MONOTONIC, &t);
++            return 1000LL * t.tv_sec + t.tv_nsec / 1000000;
++        }
+ 
+-        static void safe_memcpy(void /* volatile */ *to, void const *from, size_t size)
++        static struct timespec mono_deadline(int ms) NO_THROW
+         {
+-            REEL_ASSERT(!(reinterpret_cast<size_t>(to) & 3)); // to must be aligned on a 4-byte boundary.
++            struct timespec ts;
++            clock_gettime(CLOCK_MONOTONIC, &ts);
++            ts.tv_sec += ms / 1000;
++            ts.tv_nsec += (long)(ms % 1000) * 1000000L;
++            if (ts.tv_nsec >= 1000000000L) {
++                ts.tv_sec += 1;
++                ts.tv_nsec -= 1000000000L;
++            }
++            return ts;
++        }
+ 
+-            size_t const buffer_size = 4096;
+-            Byte buffer[buffer_size];
+-            Byte *t = static_cast<Byte *>(to);
+-            Byte const *f = static_cast<Byte const *>(from);
++        static void set_last_stage(const char *s) NO_THROW
++        {
++            pthread_mutex_lock(&g_statMutex);
++            snprintf(g_lastStage, sizeof(g_lastStage), "%s", s ? s : "unbekannt");
++            pthread_mutex_unlock(&g_statMutex);
++        }
+ 
+-            while (size)
+-            {
+-                size_t cpy_size = size;
+-                if (cpy_size > buffer_size)
+-                {
+-                    cpy_size = buffer_size;
+-                }
++        ShmReadGuard::ShmReadGuard() NO_THROW { pthread_rwlock_rdlock(&g_shmRwLock); }
++        ShmReadGuard::~ShmReadGuard() NO_THROW { pthread_rwlock_unlock(&g_shmRwLock); }
+ 
+-                if ((reinterpret_cast<size_t>(f) | cpy_size) & 3)
+-                {
+-                    std::memcpy(buffer, f, cpy_size);
+-                    std::memcpy(t, buffer, (cpy_size + 3) & 0x7FFFFFFC);
+-                        // cp_size rounded up, will copy up to 3 bytes more than requested.
+-                }
+-                else
+-                {
+-                    // The simple case: from and cpy_size are aligned. Copy directly.
+-                    std::memcpy(t, f, cpy_size);
+-                }
+-                t += cpy_size;
+-                f += cpy_size;
+-                size -= cpy_size;
+-            }
++        ShmTryReadGuard::ShmTryReadGuard() NO_THROW : locked_(false)
++        {
++            if (pthread_rwlock_tryrdlock(&g_shmRwLock) == 0)
++                locked_ = true;
++        }
++        ShmTryReadGuard::~ShmTryReadGuard() NO_THROW
++        {
++            if (locked_)
++                pthread_rwlock_unlock(&g_shmRwLock);
+         }
+ 
+-        Channel::Channel()
+-        :   ch_(0),
+-            packetSeqNr_(0)
++        void RegisterFbCallbacks(void (*unmapCb)(), void (*remapCb)(), void (*redrawCb)()) NO_THROW
+         {
++            pthread_mutex_lock(&g_statMutex);
++            g_fbUnmapCb = unmapCb;
++            g_fbRemapCb = remapCb;
++            g_fbRedrawCb = redrawCb;
++            pthread_mutex_unlock(&g_statMutex);
+         }
+ 
+-        Channel::~Channel() NO_THROW
++        void RegisterOsdRecoverCallback(void (*cb)()) NO_THROW
+         {
+-            Close();
++            pthread_mutex_lock(&g_statMutex);
++            g_osdRecoverCb = cb;
++            pthread_mutex_unlock(&g_statMutex);
+         }
+ 
+-        void Channel::Close() NO_THROW
++        void RegisterVideoSyncResetCallback(void (*cb)()) NO_THROW
+         {
+-            if (ch_) {
+-                if (ch_->control_area) {
+-                    hd_free_area(ch_->control_area);
+-                    ch_->control_area = NULL;
+-                }
+-                if (ch_->data_area[0]) {
+-                    hd_free_area(ch_->data_area[0]);
+-                    ch_->data_area[0] = NULL;
+-                }
+-                free(ch_);
+-                ch_ = NULL;
++            pthread_mutex_lock(&g_statMutex);
++            g_videoSyncResetCb = cb;
++            pthread_mutex_unlock(&g_statMutex);
++        }
++
++        static void NotifyVideoSyncReset() NO_THROW
++        {
++            pthread_mutex_lock(&g_statMutex);
++            void (*cb)() = g_videoSyncResetCb;
++            pthread_mutex_unlock(&g_statMutex);
++            if (cb) cb();
++        }
++
++        void NotifyOsdRecovered() NO_THROW
++        {
++            pthread_mutex_lock(&g_statMutex);
++            void (*redraw)() = g_fbRedrawCb;
++            void (*osdCb)() = g_osdRecoverCb;
++            pthread_mutex_unlock(&g_statMutex);
++            if (redraw) redraw();
++            if (osdCb) osdCb();
++        }
++
++        void RequestShutdown() NO_THROW
++        {
++            g_shuttingDown.store(true, std::memory_order_release);
++            pthread_mutex_lock(&g_wdMutex);
++            g_wdStop = true;
++            if (g_wdCondInit)
++                pthread_cond_broadcast(&g_wdCond);
++            pthread_mutex_unlock(&g_wdMutex);
++        }
++
++        bool IsShuttingDown() NO_THROW { return g_shuttingDown.load(std::memory_order_acquire); }
++        CardState GetCardState() NO_THROW { return (CardState)g_cardState.load(std::memory_order_acquire); }
++        bool IsCardHealthy() NO_THROW { return !IsShuttingDown() && GetCardState() == CARD_HEALTHY && hda != NULL; }
++        void SetPlaybackPaused(bool paused) NO_THROW { g_paused.store(paused, std::memory_order_release); }
++        void SetStillPicture(bool still) NO_THROW { g_stillPicture.store(still, std::memory_order_release); }
++        void SetPlayActive(bool active) NO_THROW { g_playActive.store(active, std::memory_order_release); }
++        void NoteDataWaiting() NO_THROW { g_lastWaitingMs.store(mono_ms(), std::memory_order_release); }
++        bool ConsumeRestoreNeeded() NO_THROW { return g_needRestore.exchange(false, std::memory_order_acq_rel); }
++
++        unsigned RequestManualReset(const char *stage) NO_THROW
++        {
++            pthread_mutex_lock(&g_statMutex);
++            snprintf(g_manualResetStage, sizeof(g_manualResetStage), "%s",
++                     (stage && stage[0]) ? stage : "auto");
++            pthread_mutex_unlock(&g_statMutex);
++
++            unsigned id = g_manualResetReqId.fetch_add(1, std::memory_order_acq_rel) + 1;
++            pthread_mutex_lock(&g_wdMutex);
++            if (g_wdCondInit)
++                pthread_cond_broadcast(&g_wdCond);
++            pthread_mutex_unlock(&g_wdMutex);
++            return id;
++        }
++
++        void GetManualResetStatus(unsigned &reqIdOut, unsigned &doneIdOut, int &lastRcOut) NO_THROW
++        {
++            reqIdOut = g_manualResetReqId.load(std::memory_order_acquire);
++            doneIdOut = g_manualResetDoneId.load(std::memory_order_acquire);
++            lastRcOut = g_manualResetLastRc.load(std::memory_order_acquire);
++        }
++
++        void GetWatchdogStats(int &stateOut, unsigned &stallsOut, unsigned &recoveriesOut,
++                              char *stageBuf, size_t stageSz) NO_THROW
++        {
++            stateOut = g_cardState.load(std::memory_order_acquire);
++            stallsOut = g_stallCount.load(std::memory_order_acquire);
++            recoveriesOut = g_recoveryCount.load(std::memory_order_acquire);
++            if (stageBuf && stageSz > 0) {
++                pthread_mutex_lock(&g_statMutex);
++                snprintf(stageBuf, stageSz, "%s", g_lastStage);
++                pthread_mutex_unlock(&g_statMutex);
+             }
+         }
+ 
+-        void Channel::Open(int chNum)
++        static bool wd_sleep_ms(int ms, bool wakeOnManualReset = false) NO_THROW
+         {
+-            int nmax = 15;
+-            for(int n=0; n <= nmax; n++) {
+-                ch_ = hd_channel_open(chNum);
+-                if (ch_) 
+-                    break;                
+-                dsyslog_rb("HDE-Channel open %i: waiting to appear (%i/%i)\n",chNum, n, nmax);
+-                sleep(1);
++            if (ms <= 0)
++                return IsShuttingDown();
++            pthread_mutex_lock(&g_wdMutex);
++            bool manualPending = wakeOnManualReset &&
++                (g_manualResetReqId.load(std::memory_order_acquire) !=
++                 g_manualResetDoneId.load(std::memory_order_acquire));
++            if (!g_wdStop && !IsShuttingDown() && !manualPending) {
++                struct timespec ts = mono_deadline(ms);
++                pthread_cond_timedwait(&g_wdCond, &g_wdMutex, &ts);
+             }
+-            if (!ch_)
+-            {
+-                esyslog_rb("open hd channel %d not successful, using dummy\n", chNum);
+-                Close();
+-//              REEL_THROW();
+-                ch_=NULL;
++            bool stop = g_wdStop || IsShuttingDown();
++            pthread_mutex_unlock(&g_wdMutex);
++            return stop;
++        }
++
++        /* ---- Channel implementation ---- */
++
++        Channel::Channel() : ch_(0), packetSeqNr_(0) { pthread_mutex_init(&chMutex_, NULL); }
++        Channel::~Channel() NO_THROW { Close(); pthread_mutex_destroy(&chMutex_); }
++
++        bool Channel::LockTimed(int timeoutMs) NO_THROW
++        {
++            struct timespec ts = mono_deadline(timeoutMs);
++            return pthread_mutex_clocklock(&chMutex_, CLOCK_MONOTONIC, &ts) == 0;
++        }
++
++        void Channel::Unlock() NO_THROW { pthread_mutex_unlock(&chMutex_); }
++
++        hd_channel_t *Channel::SwapHandle(hd_channel_t *newHandle) NO_THROW
++        {
++            if (!LockTimed(200))
++                return NULL;
++            hd_channel_t *old = ch_;
++            ch_ = newHandle;
++            Unlock();
++            return old;
++        }
++
++        void Channel::Close() NO_THROW
++        {
++            if (hd_channel_t *old = SwapHandle(NULL))
++                hd_channel_close(old);
++        }
++
++        static hd_channel_t *OpenDetachedChannel(int chNum, int maxWaitMs) NO_THROW
++        {
++            int64_t deadline = mono_ms() + maxWaitMs;
++            for (;;) {
++                if (hd_channel_t *c = hd_channel_open(chNum))
++                    return c;
++                if (IsShuttingDown() || mono_ms() >= deadline || wd_sleep_ms(40))
++                    return NULL;
+             }
+         }
+ 
+-        void Channel::SendPacket(UInt type, hd_packet_header_t &header, int headerSize,
+-                                 Byte const *data, int dataSize)
++        bool Channel::Open(int chNum, int maxWaitMs)
+         {
+-            if (!ch_) return;
++            hd_channel_t *fresh = OpenDetachedChannel(chNum, maxWaitMs);
++            if (hd_channel_t *old = SwapHandle(fresh))
++                hd_channel_close(old);
++            if (!fresh)
++                esyslog_rb("open hd channel %d not successful\n", chNum);
++            return fresh != NULL;
++        }
+ 
+-	    if (!hda->hdp_running) // Player not running, avoid stall
+-		    return;
++        bool Channel::Invalidate(int timeoutMs) NO_THROW
++        {
++            if (IsShuttingDown() || GetCardState() == CARD_RECOVERING || GetCardState() == CARD_FAILED)
++                return false;
++            ShmReadGuard guard;
++            if (!hda || !ch_ || !LockTimed(20))
++                return false;
++            int rc = (ch_ && hda && hda->hdp_running) ? hd_channel_invalidate(ch_, timeoutMs) : 1;
++            Unlock();
++            return rc == 0;
++        }
+ 
+-//            static FairMutex mutex;
+-            mutex_.Lock();
++        bool Channel::IsEmpty() NO_THROW
++        {
++            if (IsShuttingDown() || GetCardState() != CARD_HEALTHY)
++                return true;
++            ShmTryReadGuard guard;
++            if (!guard.Locked() || !hda || !ch_ || !LockTimed(5))
++                return false;
++            bool empty = true;
++            if (ch_ && ch_->control_area && ch_->control_area->mapped)
++                empty = (hd_channel_empty(ch_) != 0);
++            Unlock();
++            return empty;
++        }
+ 
+-            header.magic = HD_PACKET_MAGIC;
+-            header.seq_nr = packetSeqNr_;
+-            header.type = type;
+-            header.packet_size = headerSize + dataSize;
++        bool Channel::HasRoom(int minBytes, int minFreeSlots) NO_THROW
++        {
++            if (IsShuttingDown())
++                return true;
++
++            auto noteWaitIfStream = [this]() {
++                if (this == &chStream1 && !g_paused.load(std::memory_order_acquire) &&
++                    !g_stillPicture.load(std::memory_order_acquire))
++                    NoteDataWaiting();
++            };
++
++            if (GetCardState() != CARD_HEALTHY) {
++                noteWaitIfStream();
++                return false;
++            }
++
++            ShmTryReadGuard guard;
++            if (!guard.Locked() || !hda || !ch_ || !hda->hdp_running || hda->hd_shutdown) {
++                noteWaitIfStream();
++                return false;
++            }
++
++            if (this == &chStream1 && hda->player[0].trickspeed == 0 &&
++                hda->player[0].decoder_frames >= 50) {
++                noteWaitIfStream();
++                return false;
++            }
++
++            if (!LockTimed(5)) {
++                noteWaitIfStream();
++                return false;
++            }
+ 
+-            packetSeqNr_++;
++            bool room = true;
++            if (ch_ && ch_->control_area && ch_->control_area->mapped) {
++                volatile hd_channel_control_t *bcc =
++                    (volatile hd_channel_control_t *)ch_->control_area->mapped;
++                int maxe = bcc->max_entries;
++                int area_sz = bcc->area_sizes[0];
++                if (bcc->state == CH_STATE_RUNNING && maxe >= 2 && maxe <= CONTROL_ENTRIES && area_sz > 0) {
++                    if (bcc->invalidate) {
++                        room = false;
++                    } else {
++                        int rp = bcc->read_entry;
++                        int wp = bcc->write_entry;
++                        __atomic_thread_fence(__ATOMIC_ACQUIRE);
++                        if (rp >= 0 && rp < maxe && wp >= 0 && wp < maxe) {
++                            int used = (wp >= rp) ? (wp - rp) : (maxe - rp + wp);
++                            int freeSlots = (maxe - 1) - used;
++                            int maxContig = area_sz;
++                            if (rp != wp) {
++                                int wpm = (wp == 0) ? (maxe - 1) : (wp - 1);
++                                int r_off = bcc->entries[rp].area_offset;
++                                int w_off = bcc->entries[wpm].area_offset;
++                                int w_end = w_off + bcc->entries[wpm].rsize;
++                                if (r_off >= 0 && r_off < area_sz && w_off >= 0 && w_end >= w_off && w_end <= area_sz) {
++                                    if (r_off <= w_off) {
++                                        int tail = area_sz - w_end;
++                                        maxContig = (tail > r_off) ? tail : r_off;
++                                    } else {
++                                        maxContig = r_off - w_end;
++                                    }
++                                } else {
++                                    maxContig = 0;
++                                }
++                            }
++                            room = (freeSlots >= minFreeSlots) && (maxContig >= minBytes);
++                        }
++                    }
++                }
++            }
++            Unlock();
++            if (!room)
++                noteWaitIfStream();
++            return room;
++        }
+ 
+-            void *buffer;
++        bool Channel::SendPacket(UInt type, hd_packet_header_t &header, int headerSize,
++                                 Byte const *data, int dataSize, int maxWaitMs)
++        {
++            if (this == &chStream1)
++                NoteDataWaiting();
++            if (IsShuttingDown())
++                return false;
++
++            CardState st = GetCardState();
++            if (st == CARD_RECOVERING || st == CARD_FAILED)
++                return false;
++
++            ShmReadGuard guard;
++            if (!hda || !ch_ || !hda->hdp_running || hda->hd_shutdown)
++                return false;
++
++            if (!LockTimed((st == CARD_STALLED) ? 5 : 15))
++                return false;
++            if (!ch_ || !hda || !hda->hdp_running || hda->hd_shutdown || IsShuttingDown()) {
++                Unlock();
++                return false;
++            }
+ 
+-            int ch_packet_size = (header.packet_size + 3) & 0x7FFFFFFC; // Align 4
++            header.magic = HD_PACKET_MAGIC;
++            header.seq_nr = packetSeqNr_++;
++            header.type = type;
++            header.packet_size = headerSize + dataSize;
++            int ch_packet_size = (header.packet_size + 3) & 0x7FFFFFFC;
+ 
++            int waitLim = (st == CARD_STALLED) ? 0
++                        : (maxWaitMs >= 0) ? maxWaitMs
++                        : ((this == &chOsd) ? 5 : 0);
++            void *buffer = NULL;
+             int bufferSize = hd_channel_write_start(ch_, &buffer, ch_packet_size, 0);
+-            if (!bufferSize)
+-            {
+-                for ( int n = 0; n < 500000 && !bufferSize && hda->hdp_running && !hda->hd_shutdown; n += 5000)
+-                {
+-                   ::usleep(5000);
++            if (!bufferSize && waitLim > 0) {
++                int64_t deadline = mono_ms() + waitLim;
++                while (!bufferSize && !IsShuttingDown() && GetCardState() == CARD_HEALTHY &&
++                       hda && hda->hdp_running && !hda->hd_shutdown && mono_ms() < deadline) {
++                    usleep(1000);
+                     bufferSize = hd_channel_write_start(ch_, &buffer, ch_packet_size, 0);
+                 }
+             }
+-            if (bufferSize)
+-            {
+-                safe_memcpy(buffer, &header, headerSize);
+ 
+-                if (dataSize)
+-                {
+-                    safe_memcpy(static_cast<Byte *>(buffer) + headerSize, data, dataSize);
+-                }
++            bool sent = false;
++            if (bufferSize && buffer) {
++                hdshm_bar_write32(buffer, &header, (size_t)headerSize);
++                if (dataSize > 0 && data)
++                    hdshm_bar_write32(static_cast<Byte *>(buffer) + headerSize, data, (size_t)dataSize);
+                 hd_channel_write_finish(ch_, ch_packet_size);
++                sent = true;
+             }
+-            mutex_.Unlock();
++            Unlock();
++            return sent;
+         }
+ 
+-        void Exit() NO_THROW
++        /* ---- Hardware configuration helpers (guarded, dirty-checked, 32-bit BAR1 safe) ---- */
++
++        static void ApplyHardwareConfigLocked()
+         {
+-	        if (hda == NULL) return;
+-            dsyslog_rb("HDE: called\n");
++            if (!hda) return;
++            hda->hd_shutdown = 0;
++            hda->osd_dont_touch = 0;
++            hda->osd_hidden = 0;
++            hda->plane[2].x = 0; hda->plane[2].y = 0;
++            hda->plane[2].w = (int)EHD_FB_WIDTH; hda->plane[2].h = (int)EHD_FB_HEIGHT;
++            hda->plane[2].ws = 0; hda->plane[2].hs = 0;
++            hda->plane[2].mode = 0x41; hda->plane[2].alpha = 255;
++            hda->plane[2].enable = 1; hda->plane[2].osd_scale = HD_VM_SCALE_FB_FIT;
++            hda->plane[2].vx = 0; hda->plane[2].vy = 0;
++            hda->plane[2].vw = (int)EHD_FB_WIDTH; hda->plane[2].vh = (int)EHD_FB_HEIGHT;
++            __sync_synchronize();
++            hda->plane[2].changed = hda->plane[2].changed + 1;
++            __sync_synchronize();
++        }
+ 
+-            hda->player[0].data_generation++;
+-            dsyslog_rb("HDE: set hdp_enable=0\n");
+-            hda->hdp_enable = 0;
+-            dsyslog_rb("HDE: set hd_shutdown=1\n");
+-            hda->hd_shutdown = 1;
+-            hda->osd_dont_touch=1;
+-            hda->osd_hidden=1;
+-            dsyslog_rb("HDE: call chStream1.Close()\n");
+-            chStream1.Close();
+-            dsyslog_rb("HDE: call chOsd.Close()\n");
+-            chOsd.Close();
+-            if (hdaArea) {
+-                hd_free_area(hdaArea);
+-                hdaArea = NULL;
++        void SetHWControl(ReelBoxSetup *rb)
++        {
++            if (!rb || IsShuttingDown() || GetCardState() == CARD_RECOVERING) return;
++            ShmReadGuard guard;
++            if (hda && hda->hw_control.audiomix != rb->audiomix) {
++                hda->hw_control.audiomix = rb->audiomix;
++                __sync_synchronize();
++                hda->hw_control.changed = hda->hw_control.changed + 1;
+             }
+-            hda = NULL;
+-            dsyslog_rb("HDE: call ::hd_deinit(0)\n");
+-            ::hd_deinit(0);
+-            dsyslog_rb("HDE: finished\n");
+         }
+ 
+-        int Init()
++        void SetVolume(int volume)
+         {
+-            dsyslog_rb("HDE: start\n");
+-            if (InitHda()) {
+-                esyslog_rb("HDE: Init not successful\n");
+-                return 1;
+-            };
++            if (IsShuttingDown() || GetCardState() == CARD_RECOVERING) return;
++            ShmReadGuard guard;
++            if (hda && hda->audio_control.volume != volume) {
++                hda->audio_control.volume = volume;
++                __sync_synchronize();
++                hda->audio_control.changed = hda->audio_control.changed + 1;
++            }
++        }
+ 
+-            dsyslog_rb("HDE: call chStream1.Open(%d)\n", HDCH_STREAM1);
+-            chStream1.Open(HDCH_STREAM1);
+-            dsyslog_rb("HDE: call chStream1.Open(%d) returned\n", HDCH_STREAM1);
+-            dsyslog_rb("HDE: call chOsd.Open(%d)\n", HDCH_OSD);
+-            chOsd.Open(HDCH_OSD);
+-            dsyslog_rb("HDE: call chOsd.Open(%d) returned\n", HDCH_OSD);
+-            dsyslog_rb("HDE: start successful\n");
+-            return 0;
++        void SetPicture(ReelBoxSetup *rb, bool force)
++        {
++            if (!rb || IsShuttingDown() || GetCardState() == CARD_RECOVERING) return;
++            ShmReadGuard guard;
++            if (!hda) return;
++            int br = rb->brightness + 72, co = rb->contrast, ga = rb->gamma + 30, sh = 128;
++            if (!force && hda->plane[0].brightness == br && hda->plane[0].contrast == co &&
++                hda->plane[0].gamma == ga && hda->plane[0].sharpness == sh)
++                return;
++            hda->plane[0].brightness = br; hda->plane[0].contrast = co;
++            hda->plane[0].gamma = ga; hda->plane[0].sharpness = sh;
++            __sync_synchronize();
++            hda->plane[0].changed = hda->plane[0].changed + 1;
+         }
+ 
+-	void SetHWControl(ReelBoxSetup *rb)
+-	{
+-		if (hda->hw_control.audiomix!=rb->audiomix) {
+-			hda->hw_control.audiomix=rb->audiomix;
+-			hda->hw_control.changed++;
+-		}
+-	}
+-
+-	void SetVolume(int volume)
+-	{
+-      	        hda->audio_control.volume=volume;
+-	        hda->audio_control.changed++;	        
+-	}
+-	
+-	void SetPicture(ReelBoxSetup *rb)
+-	{
+-		hda->plane[0].brightness = rb->brightness+72;
+-		hda->plane[0].contrast = rb->contrast;
+-		hda->plane[0].gamma = rb->gamma+30;
+-		hda->plane[0].sharpness = 128;
+-//hda->plane[0].mode = 0x41;
+-	        hda->plane[0].changed++;
+-	}
+-
+-        void SetAspect(int HDaspect)      // -1 is used on startup + by setup
+-	{
+-	    hd_aspect_t hd_aspect = {0} ;
+-
+-            if (HDaspect == -1){
+-                HDaspect = RBSetup.HDaspect;
+-                aspect_w = 0;
+-                aspect_h = 0;
+-                }
+-
+-	    if (aspect_w){
+-	    hd_aspect.w = aspect_w;
+-	    hd_aspect.h = aspect_h;
+-	    } else {
++        void SetAspect(int HDaspect, bool force)
++        {
++            if (IsShuttingDown() || GetCardState() == CARD_RECOVERING) return;
++            ShmReadGuard guard;
++            if (!hda) return;
++
++            hd_aspect_t a;
++            memset(&a, 0, sizeof(a));
++            if (HDaspect == -1) { HDaspect = RBSetup.HDaspect; aspect_w = aspect_h = 0; }
++            if (aspect_w) { a.w = aspect_w; a.h = aspect_h; }
++            else if (RBSetup.HDdisplay_type == 0) { a.w = 4; a.h = 3; }
++            else if (RBSetup.HDdisplay_type == 1) { a.w = 16; a.h = 9; }
++
++            a.scale = (HDaspect == 1) ? HD_VM_SCALE_F2A : (HDaspect == 2) ? HD_VM_SCALE_C2F : HD_VM_SCALE_F2S;
++            a.overscan = RBSetup.HDoverscan ? 1 : 0;
++            if (RBSetup.HDfb_force) a.scale |= RBSetup.HDfb_force;
++
++            bool aspDirty = force || (a.w && (hda->aspect.w != a.w || hda->aspect.h != a.h ||
++                hda->aspect.scale != a.scale || hda->aspect.overscan != a.overscan ||
++                hda->aspect.automatic != a.automatic));
++            int wantScale = RBSetup.HDfb_dbd ? HD_VM_SCALE_FB_DBD : HD_VM_SCALE_FB_FIT;
++            int wantWs = RBSetup.HDfb_dbd ? -1 : 0;
++            bool planeDirty = force || (!RBSetup.HDfb_force &&
++                (hda->plane[2].osd_scale != wantScale || hda->plane[2].ws != wantWs ||
++                 (!RBSetup.HDfb_dbd && hda->plane[2].hs != 0)));
++
++            if (aspDirty && a.w) {
++                hda->aspect.w = a.w; hda->aspect.h = a.h; hda->aspect.scale = a.scale;
++                hda->aspect.overscan = a.overscan; hda->aspect.automatic = a.automatic;
++                aspect_changed = 0;
++            }
++            if (planeDirty && !RBSetup.HDfb_force) {
++                hda->plane[2].osd_scale = wantScale;
++                hda->plane[2].ws = wantWs;
++                if (!RBSetup.HDfb_dbd) hda->plane[2].hs = 0;
++            }
++            if (aspDirty || planeDirty) {
++                __sync_synchronize();
++                if (planeDirty) hda->plane[2].changed = hda->plane[2].changed + 1;
++                if (aspDirty) hda->aspect.changed = hda->aspect.changed + 1;
++            }
++        }
+ 
+-	    switch (RBSetup.HDdisplay_type)
++        void SetVideomode(int HDaspect)
++        {
++            if (IsShuttingDown() || GetCardState() == CARD_RECOVERING) return;
+             {
+-                case 0: /* 4:3 */
+-                    hd_aspect.w = 4;
+-                    hd_aspect.h = 3;
+-                    break;
+-                case 1: /* 16:9 */
+-                    hd_aspect.w = 16;
+-                    hd_aspect.h = 9;
++                ShmReadGuard guard;
++                if (!hda) return;
++                hda->video_mode.outputd = (RBSetup.HDdmode == HD_DMODE_DVI) ? HD_VM_OUTD_DVI : HD_VM_OUTD_HDMI;
++                hda->video_mode.outputda = (RBSetup.ac3 == 1) ? HD_VM_OUTDA_AC3 : HD_VM_OUTDA_PCM;
++                hda->video_mode.outputa =
++                    (RBSetup.HDamode == HD_AMODE_YUV) ? HD_VM_OUTA_YUV :
++                    (RBSetup.HDamode == HD_AMODE_YC)  ? HD_VM_OUTA_YC  :
++                    (RBSetup.HDamode == HD_AMODE_RGB) ? HD_VM_OUTA_RGB :
++                    (RBSetup.HDamode == HD_AMODE_OFF) ? HD_VM_OUTA_OFF : HD_VM_OUTA_AUTO;
++                if (RBSetup.HDaport == HD_APORT_MDIN)          hda->video_mode.outputa |= HD_VM_OUTA_PORT_MDIN;
++                else if (RBSetup.HDaport == HD_APORT_SCART)    hda->video_mode.outputa |= HD_VM_OUTA_PORT_SCART;
++                else if (RBSetup.HDaport == HD_APORT_SCART_V0) hda->video_mode.outputa |= HD_VM_OUTA_PORT_SCART_V0;
++                else if (RBSetup.HDaport == HD_APORT_SCART_V1) hda->video_mode.outputa |= HD_VM_OUTA_PORT_SCART_V1;
++
++                int w = 720, h = 576, il = (RBSetup.HDintProg == 1) ? 1 : 0;
++                if (RBSetup.HDresolution == HD_VM_RESOLUTION_1080) { w = 1920; h = 1080; }
++                else if (RBSetup.HDresolution == HD_VM_RESOLUTION_720) { w = 1280; h = 720; il = 0; }
++                else if (RBSetup.HDresolution == HD_VM_RESOLUTION_480) { w = 720; h = 480; }
++
++                hda->video_mode.width = w;
++                hda->video_mode.height = h;
++                hda->video_mode.interlace = il;
++                hda->video_mode.framerate = (RBSetup.HDnorm == HD_VM_NORM_60HZ) ? 60 : 50;
++                hda->video_mode.norm = (RBSetup.HDresolution == 4 || RBSetup.HDnorm == 2) ? 1 : 0;
++                hda->video_mode.deinterlacer = RBSetup.HDdeint;
++                hda->video_mode.auto_format = RBSetup.HDauto_format;
++                __sync_synchronize();
++                hda->video_mode.changed = hda->video_mode.changed + 1;
++            }
++            SetAspect(HDaspect, true);
++        }
++
++        /* ---- Watchdog & 3-stage recovery (ZERO locks held across waits or PCI/SHM I/O) ---- */
++
++        static bool VerifyPlayerReadsData(hd_channel_t *ch, volatile hd_data_t *h, int timeoutMs)
++        {
++            if (!ch || !h || !ch->control_area || !ch->control_area->mapped)
++                return false;
++            volatile hd_channel_control_t *q = (volatile hd_channel_control_t *)ch->control_area->mapped;
++            int64_t deadline = mono_ms() + timeoutMs;
++
++            while (mono_ms() < deadline) {
++                if (IsShuttingDown() || !hdshm_root_valid()) return false;
++                if (h->hdp_running == 1 && !h->hd_shutdown && q->state == CH_STATE_RUNNING && q->invalidate == 0)
+                     break;
++                if (wd_sleep_ms(20)) return false;
+             }
++            if (IsShuttingDown() || !hdshm_root_valid() || h->hdp_running != 1 ||
++                h->hd_shutdown || q->state != CH_STATE_RUNNING || q->invalidate != 0)
++                return false;
++
++            h->player[0].pause = 0;
++            h->active_player[0] = HD_PLAYER_MODE_LIVE;
++            __sync_synchronize();
++
++            for (int probe = 0; probe < 2; ++probe) {
++                hd_packet_clear_t pkt;
++                memset(&pkt, 0, sizeof(pkt));
++                pkt.header.magic = HD_PACKET_MAGIC;
++                pkt.header.seq_nr = 0x70000000U + (unsigned)probe;
++                pkt.header.type = HD_PACKET_CLEAR;
++                pkt.header.packet_size = sizeof(pkt);
++                int pktLen = (int)((sizeof(pkt) + 3U) & ~3U);
++
++                bool written = false;
++                while (mono_ms() < deadline) {
++                    if (IsShuttingDown() || !hdshm_root_valid() || h->hdp_running != 1 || h->hd_shutdown)
++                        return false;
++                    void *buf = NULL;
++                    if (hd_channel_write_start(ch, &buf, pktLen, 0) > 0 && buf) {
++                        hdshm_bar_write32(buf, &pkt, sizeof(pkt));
++                        hd_channel_write_finish(ch, pktLen);
++                        written = true;
++                        break;
++                    }
++                    if (wd_sleep_ms(20)) return false;
++                }
++                if (!written) return false;
++
++                int targetWp = q->write_entry;
++                bool consumed = false;
++                while (mono_ms() < deadline) {
++                    if (IsShuttingDown() || !hdshm_root_valid() || h->hdp_running != 1 || h->hd_shutdown)
++                        return false;
++                    int curRp = q->read_entry, curInv = q->invalidate;
++                    __atomic_thread_fence(__ATOMIC_ACQUIRE);
++                    if (curRp == targetWp && curInv == 0) { consumed = true; break; }
++                    if (wd_sleep_ms(20)) return false;
++                }
++                if (!consumed) return false;
+             }
+-            switch (HDaspect)
+-            {
+-                case 0: /* WF */
+-                    hd_aspect.scale=HD_VM_SCALE_F2S;
+-                    //hd_aspect.overscan=0;
+-                    hd_aspect.automatic=0;
+-                    break;
+-                case 1: /* WS */
+-                    hd_aspect.scale=HD_VM_SCALE_F2A;
+-                    //hd_aspect.overscan=0;
+-                    hd_aspect.automatic=0;
+-                    break;
+-                case 2: /* WC */
+-                    hd_aspect.scale=HD_VM_SCALE_C2F;
+-                    //hd_aspect.overscan=0;
+-                    hd_aspect.automatic=0;
+-                    break;
++            return true;
++        }
++
++        static bool RunExternalReset(const char *stage)
++        {
++            const char *ctl = getenv("EHD_CTL_BIN");
++            if (!ctl || !ctl[0]) ctl = "/run/probe/bin/ehd-ctl";
++            const char *fw = getenv("EHD_FW_PATH");
++            if (!fw || !fw[0]) fw = "/run/probe/fw/karte.bin";
++            const char *useStage = (stage && stage[0]) ? stage : "full";
++
++            /* Computed from the exact sum of individual stage times in hdshm_fb.h (review5.md #4). */
++            int resetLimitMs = ehd_reset_timeout_ms(useStage);
++            const char *envLim = getenv("EHD_RESET_TIMEOUT_MS");
++            if (envLim && envLim[0]) {
++                int v = atoi(envLim);
++                if (v >= 2000 && v <= 600000)
++                    resetLimitMs = v;
++            }
++
++            isyslog_rb("Watchdog Stufe 3: starte vollstaendiges Neuladen (%s reset %s %s, Limit %d ms)\n",
++                       ctl, useStage, fw, resetLimitMs);
++
++            pid_t pid = fork();
++            if (pid < 0) {
++                esyslog_rb("Watchdog Stufe 3: fork fehlgeschlagen (%s)\n", strerror(errno));
++                return false;
++            }
++            if (pid == 0) {
++                (void)setpgid(0, 0);
++                const char *argv_exec[5] = { ctl, "reset", useStage, fw, NULL };
++                execv(ctl, (char *const *)argv_exec);
++                _exit(127);
++            }
++
++            int64_t deadline = mono_ms() + resetLimitMs;
++            int status = 0;
++            for (;;) {
++                pid_t w = waitpid(pid, &status, WNOHANG);
++                if (w == pid) {
++                    if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
++                        return true;
++                    esyslog_rb("Watchdog Stufe 3: ehd-ctl reset %s beendet mit status=0x%x\n", useStage, status);
++                    return false;
++                }
++                if (w < 0 && errno != EINTR)
++                    return false;
++                if (IsShuttingDown() || mono_ms() >= deadline) {
++                    esyslog_rb("Watchdog Stufe 3: Abbruch (shutdown=%d), beende ehd-ctl PID %d\n",
++                               (int)IsShuttingDown(), (int)pid);
++                    kill(-pid, SIGTERM); kill(pid, SIGTERM);
++                    for (int i = 0; i < 6; i++) {
++                        if (waitpid(pid, &status, WNOHANG) == pid) return false;
++                        usleep(50000);
++                    }
++                    kill(-pid, SIGKILL); kill(pid, SIGKILL);
++                    for (int i = 0; i < 10; i++) {
++                        if (waitpid(pid, &status, WNOHANG) == pid) return false;
++                        usleep(50000);
++                    }
++                    return false;
++                }
++                (void)wd_sleep_ms(50);
+             }
++        }
+ 
+-            if (RBSetup.HDoverscan)
+-                    hd_aspect.overscan=1;
+-            else
+-                    hd_aspect.overscan=0;
+-
+-	    if (hd_aspect.w) {
+-                //hda->video_mode.aspect = hd_aspect;
+-                //printf("INFO [reelbox]: aspect memcopy\n");
+-                memcpy((void*)&hda->aspect, (void*)&hd_aspect, sizeof(hd_aspect_t)-sizeof(int)); // commit changed
+-		aspect_changed = 0;
+-            }
+-	    if(RBSetup.HDfb_force)
+-		hda->aspect.scale |= RBSetup.HDfb_force;
+-	    else if(RBSetup.HDfb_dbd) {
+-                hda->plane[2].ws=-1;
+-		hda->plane[2].osd_scale= HD_VM_SCALE_FB_DBD;
+-	    } else {
+-    		hda->plane[2].osd_scale = HD_VM_SCALE_FB_FIT;
+-                hda->plane[2].ws=0;
+-                hda->plane[2].hs=0;
+-            }
+-            hda->plane[2].changed++;
+-	    hda->aspect.changed++;
+-	}
+-
+-        void SetVideomode(int HDaspect)      // -1 is used on startup + by setup
+-        {
+-            dsyslog_rb("HdCommChannel::SetVideomode(%i)\n", HDaspect);
+-           
+-            //printf (" %s \n", __PRETTY_FUNCTION__ );
+-            int width=0, height=0, interlaced=0, fps=0;
+-            //hd_aspect_t hd_aspect = {0} ;
+-
+-	    if (RBSetup.HDdmode == HD_DMODE_DVI) // dvi
+-		    hda->video_mode.outputd=HD_VM_OUTD_DVI;
+-	    else {
+-		    hda->video_mode.outputd=HD_VM_OUTD_HDMI;
+-	    }
+-
+-#ifdef RBLITE
+-	    if (RBSetup.HDdmode == HD_DMODE_HDMI && RBSetup.ac3 == 1)
+-#else
+-	    if (RBSetup.ac3 == 1)
+-#endif
+-	    {
+-		    hda->video_mode.outputda=HD_VM_OUTDA_AC3;
+-	    }
+-	    else
+-	    {
+-		    hda->video_mode.outputda=HD_VM_OUTDA_PCM;
+-	    }
+-
+-	    if (RBSetup.HDamode == HD_AMODE_YUV)
+-		    hda->video_mode.outputa=HD_VM_OUTA_YUV;
+-	    else if (RBSetup.HDamode == HD_AMODE_YC)
+-		    hda->video_mode.outputa=HD_VM_OUTA_YC;
+-	    else if (RBSetup.HDamode == HD_AMODE_RGB)
+-		    hda->video_mode.outputa=HD_VM_OUTA_RGB;
+-	    else if (RBSetup.HDamode == HD_AMODE_OFF)
+-		    hda->video_mode.outputa=HD_VM_OUTA_OFF;
+-            else
+-                    hda->video_mode.outputa=HD_VM_OUTA_AUTO;
+-    
+-	    if (RBSetup.HDaport == HD_APORT_MDIN)
+-		    hda->video_mode.outputa|=HD_VM_OUTA_PORT_MDIN;
+-	    else if (RBSetup.HDaport == HD_APORT_SCART)
+-		    hda->video_mode.outputa|=HD_VM_OUTA_PORT_SCART;
+-	    else if (RBSetup.HDaport == HD_APORT_SCART_V0)
+-		    hda->video_mode.outputa|=HD_VM_OUTA_PORT_SCART_V0;
+-	    else if (RBSetup.HDaport == HD_APORT_SCART_V1)
+-		    hda->video_mode.outputa|=HD_VM_OUTA_PORT_SCART_V1;
++        static void DetachChannelsAndClose(hd_channel_t *&sOut, hd_channel_t *&oOut)
++        {
++            pthread_rwlock_wrlock(&g_shmRwLock);
++            sOut = chStream1.SwapHandle(NULL);
++            oOut = chOsd.SwapHandle(NULL);
++            pthread_rwlock_unlock(&g_shmRwLock);
++            if (sOut) { hd_channel_close(sOut); sOut = NULL; }
++            if (oOut) { hd_channel_close(oOut); oOut = NULL; }
++        }
+ 
+-            switch (RBSetup.HDintProg)
++        static bool RecoverStage1Channels(int stuckStc, int stuckRp)
++        {
++            if (IsShuttingDown() || !hdshm_root_valid()) return false;
++            volatile hd_data_t *localHda = NULL;
+             {
+-                case 0:
+-                    interlaced = 0;
+-                    break;
+-                case 1:
+-                    interlaced = 1;
+-                    break;
++                ShmReadGuard guard;
++                if (!hda || hda->hdc_running != 1 || hda->hdp_running != 1 || hda->hd_shutdown)
++                    return false;
++                localHda = hda;
++            }
++            isyslog_rb("Watchdog Stufe 1: oeffne HD-Kanaele neu (stc=%d rp=%d)\n", stuckStc, stuckRp);
++            g_cardState.store(CARD_RECOVERING, std::memory_order_release);
++
++            hd_channel_t *oldS = NULL, *oldO = NULL;
++            DetachChannelsAndClose(oldS, oldO);
++
++            hd_channel_t *newStream = OpenDetachedChannel(HDCH_STREAM1, 500);
++            hd_channel_t *newOsd = newStream ? OpenDetachedChannel(HDCH_OSD, 500) : NULL;
++            bool alive = false;
++            if (newStream && newOsd && hdshm_root_valid()) {
++                (void)hd_channel_invalidate(newStream, 10);
++                alive = VerifyPlayerReadsData(newStream, localHda, 400);
++            }
++            if (!alive) {
++                if (newStream) hd_channel_close(newStream);
++                if (newOsd) hd_channel_close(newOsd);
++                esyslog_rb("Watchdog Stufe 1 ohne aktives Lesen des Players, eskaliere zu Stufe 2\n");
++                return false;
++            }
++
++            pthread_rwlock_wrlock(&g_shmRwLock);
++            hd_channel_t *p1 = chStream1.SwapHandle(newStream);
++            hd_channel_t *p2 = chOsd.SwapHandle(newOsd);
++            if (hda) {
++                hda->player[0].data_generation = hda->player[0].data_generation + 1;
++                __sync_synchronize();
+             }
++            pthread_rwlock_unlock(&g_shmRwLock);
++            if (p1) hd_channel_close(p1);
++            if (p2) hd_channel_close(p2);
++
++            NotifyVideoSyncReset();
++            g_cardState.store(CARD_HEALTHY, std::memory_order_release);
++            isyslog_rb("Watchdog Stufe 1 erfolgreich (Player liest Daten)\n");
++            return true;
++        }
+ 
+-            switch (RBSetup.HDresolution)
++        static bool RecoverStage2Hdctrld()
++        {
++            if (IsShuttingDown() || !hdshm_root_valid()) return false;
++            int ev0 = 0;
++            volatile hd_data_t *localHda = NULL;
+             {
+-                case HD_VM_RESOLUTION_1080:  //HD 1080
+-                    width=1920;
+-                    height=1080;
+-                    break;
+-                case HD_VM_RESOLUTION_720:  //HD 720
+-                    width=1280;
+-                    height=720;
+-                    interlaced = 0; // 720i is not defined
+-                    break;
+-                case HD_VM_RESOLUTION_576:  // SD PAL
+-                    width=720;
+-                    height=576;
+-                    break;
+-                case HD_VM_RESOLUTION_480:   //SD NTSC
+-                    width=720;
+-                    height=480;
++                ShmReadGuard guard;
++                if (!hda || hda->hdc_running != 1) return false;
++                ev0 = hda->event;
++                localHda = hda;
++            }
++
++            isyslog_rb("Watchdog Stufe 2: fordere Player-Neustart ueber hdctrld an (event=%d)\n", ev0);
++            g_cardState.store(CARD_RECOVERING, std::memory_order_release);
++
++            /* Check hdshm_root_valid() OUTSIDE g_shmRwLock (review5.md #2). */
++            bool rootOk = (hdshm_root_valid() != 0);
++            hd_channel_t *oldS = NULL, *oldO = NULL;
++            pthread_rwlock_wrlock(&g_shmRwLock);
++            oldS = chStream1.SwapHandle(NULL);
++            oldO = chOsd.SwapHandle(NULL);
++            if (hda && rootOk) {
++                hda->hd_shutdown = 0;
++                hda->hdp_enable = 0;
++                __sync_synchronize();
++                (void)hda->hdp_enable;
++            }
++            pthread_rwlock_unlock(&g_shmRwLock);
++            if (oldS) hd_channel_close(oldS);
++            if (oldO) hd_channel_close(oldO);
++
++            bool stopped = false;
++            int64_t deadline = mono_ms() + EHD_T_PLAYER_OFF_MS;
++            while (mono_ms() < deadline) {
++                if (wd_sleep_ms(40) || !hdshm_root_valid()) break;
++                ShmReadGuard guard;
++                if (hda && hda->hdp_running == 0 && !hda->hdp_terminate && hda->event != ev0) {
++                    stopped = true;
+                     break;
+-		default:
+-		    width=720;
+-                    height= 576;
++                }
+             }
+ 
+-            switch (RBSetup.HDnorm)
++            int ev1 = ev0;
++            rootOk = (hdshm_root_valid() != 0);
+             {
+-                case HD_VM_NORM_50HZ:
+-                    fps = 50;
++                ShmReadGuard guard;
++                if (hda && rootOk) {
++                    ev1 = hda->event;
++                    hda->osd_flush_count = -1;
++                    hda->player[0].pause = 0;
++                    hda->active_player[0] = HD_PLAYER_MODE_LIVE;
++                    hda->hd_shutdown = 0;
++                    __sync_synchronize();
++                    hda->hdp_enable = 1;
++                    __sync_synchronize();
++                    (void)hda->hdp_enable;
++                }
++            }
++            if (IsShuttingDown() || !stopped) {
++                esyslog_rb("Watchdog Stufe 2: hdctrld hat Player nicht beendet (stopped=%d), eskaliere zu Stufe 3\n",
++                           (int)stopped);
++                return false;
++            }
++
++            bool initSeen = false;
++            deadline = mono_ms() + EHD_T_PLAYER_ON_MS;
++            while (mono_ms() < deadline) {
++                if (wd_sleep_ms(40) || !hdshm_root_valid()) return false;
++                ShmReadGuard guard;
++                if (hda && hda->hdc_running == 1 && hda->hdp_running == 1 &&
++                    !hda->hdp_terminate && !hda->hd_shutdown &&
++                    hda->event != ev1 && hda->osd_flush_count == 0) {
++                    initSeen = true;
+                     break;
+-                case HD_VM_NORM_60HZ:
+-                    fps = 60;
++                }
++            }
++            if (!initSeen) {
++                esyslog_rb("Watchdog Stufe 2: neuer Player hat Initialisierung nicht abgeschlossen, eskaliere zu Stufe 3\n");
++                return false;
++            }
++
++            hd_channel_t *newStream = OpenDetachedChannel(HDCH_STREAM1, 2000);
++            hd_channel_t *newOsd = newStream ? OpenDetachedChannel(HDCH_OSD, 2000) : NULL;
++            bool readsOk = (newStream && newOsd && localHda) &&
++                           VerifyPlayerReadsData(newStream, localHda, EHD_T_PLAYER_PROBE_MS);
++            if (!readsOk) {
++                if (newStream) hd_channel_close(newStream);
++                if (newOsd) hd_channel_close(newOsd);
++                esyslog_rb("Watchdog Stufe 2: neuer Player liest keine Daten aus HDCH_STREAM1, eskaliere zu Stufe 3\n");
++                return false;
++            }
++
++            pthread_rwlock_wrlock(&g_shmRwLock);
++            hd_channel_t *p1 = chStream1.SwapHandle(newStream);
++            hd_channel_t *p2 = chOsd.SwapHandle(newOsd);
++            if (hda) ApplyHardwareConfigLocked();
++            pthread_rwlock_unlock(&g_shmRwLock);
++            if (p1) hd_channel_close(p1);
++            if (p2) hd_channel_close(p2);
++
++            NotifyVideoSyncReset();
++            g_cardState.store(CARD_HEALTHY, std::memory_order_release);
++            isyslog_rb("Watchdog Stufe 2 (hdctrld) erfolgreich (neuer Player liest Daten)\n");
++            return true;
++        }
++
++        static bool RecoverStage3FullReload(const char *stage = "full")
++        {
++            if (IsShuttingDown()) return false;
++            g_cardState.store(CARD_RECOVERING, std::memory_order_release);
++
++            pthread_mutex_lock(&g_statMutex);
++            void (*unmapCb)() = g_fbUnmapCb;
++            void (*remapCb)() = g_fbRemapCb;
++            pthread_mutex_unlock(&g_statMutex);
++
++            hd_channel_t *oldS = NULL, *oldO = NULL;
++            ::hdshm_area_t *oldHdaArea = NULL;
++            pthread_rwlock_wrlock(&g_shmRwLock);
++            oldS = chStream1.SwapHandle(NULL);
++            oldO = chOsd.SwapHandle(NULL);
++            oldHdaArea = hdaArea;
++            hdaArea = NULL;
++            hda = NULL;
++            pthread_rwlock_unlock(&g_shmRwLock);
++
++            if (oldS) hd_channel_close(oldS);
++            if (oldO) hd_channel_close(oldO);
++            if (oldHdaArea) hd_free_area(oldHdaArea);
++            if (unmapCb) unmapCb();
++            ::hd_deinit(0);
++            (void)hdshm_bar1_use_lock(0);
++
++            if (!RunExternalReset(stage) || IsShuttingDown())
++                return false;
++
++            /* MUST re-acquire shared BAR1 lock before mapping BAR1 (review5.md #1). */
++            bool lockOk = false;
++            for (int tries = 0; tries < 25 && !IsShuttingDown(); ++tries) {
++                if (hdshm_bar1_use_lock(1) == 0) { lockOk = true; break; }
++                if (wd_sleep_ms(20)) break;
++            }
++            if (!lockOk || ::hd_init(0) != 0) {
++                if (lockOk) (void)hdshm_bar1_use_lock(0);
++                esyslog_rb("Watchdog Stufe 3: BAR1-Sperre oder hd_init nach Reset fehlgeschlagen\n");
++                return false;
++            }
++
++            hdshm_area_t *newHdaArea = NULL;
++            int64_t hdaDeadline = mono_ms() + 3000;
++            while (!IsShuttingDown() && mono_ms() < hdaDeadline) {
++                if ((newHdaArea = ::hd_get_area(HDID_HDA)) != NULL) break;
++                if (wd_sleep_ms(50)) break;
++            }
++            if (!newHdaArea || IsShuttingDown()) {
++                if (newHdaArea) hd_free_area(newHdaArea);
++                ::hd_deinit(0);
++                (void)hdshm_bar1_use_lock(0);
++                esyslog_rb("Watchdog Stufe 3: HDA-Bereich nach Reset nicht verfuegbar\n");
++                return false;
++            }
++
++            volatile hd_data_t *newHda = (volatile hd_data_t *)newHdaArea->mapped;
++            hd_channel_t *newStream = OpenDetachedChannel(HDCH_STREAM1, 2500);
++            hd_channel_t *newOsd = newStream ? OpenDetachedChannel(HDCH_OSD, 2500) : NULL;
++            bool readsOk = (newStream && newOsd) &&
++                           VerifyPlayerReadsData(newStream, newHda, EHD_T_PLAYER_PROBE_MS);
++            if (!readsOk) {
++                if (newStream) hd_channel_close(newStream);
++                if (newOsd) hd_channel_close(newOsd);
++                hd_free_area(newHdaArea);
++                ::hd_deinit(0);
++                (void)hdshm_bar1_use_lock(0);
++                esyslog_rb("Watchdog Stufe 3: neuer Player nach Reset liest keine Daten\n");
++                return false;
++            }
++
++            pthread_rwlock_wrlock(&g_shmRwLock);
++            hdaArea = newHdaArea;
++            hda = newHda;
++            hd_channel_t *p1 = chStream1.SwapHandle(newStream);
++            hd_channel_t *p2 = chOsd.SwapHandle(newOsd);
++            ApplyHardwareConfigLocked();
++            pthread_rwlock_unlock(&g_shmRwLock);
++            if (p1) hd_channel_close(p1);
++            if (p2) hd_channel_close(p2);
++
++            if (remapCb) remapCb();
++            NotifyVideoSyncReset();
++            g_cardState.store(CARD_HEALTHY, std::memory_order_release);
++            isyslog_rb("Watchdog Stufe 3 (vollstaendiges Neuladen, stage=%s) erfolgreich\n",
++                       stage ? stage : "full");
++            return true;
++        }
++
++        static void HandleManualReset(unsigned reqId)
++        {
++            char stage[16];
++            pthread_mutex_lock(&g_statMutex);
++            snprintf(stage, sizeof(stage), "%s", g_manualResetStage);
++            pthread_mutex_unlock(&g_statMutex);
++
++            isyslog_rb("Manueller Reset #%u angefordert (stage=%s)\n", reqId, stage);
++            bool ok = false;
++            const char *doneStage = "fehlgeschlagen";
++            if (strcmp(stage, "player") == 0) {
++                if ((ok = RecoverStage2Hdctrld())) doneStage = "hdctrld";
++            } else if (strcmp(stage, "auto") == 0) {
++                if (hdshm_pci_present() && RecoverStage2Hdctrld()) { ok = true; doneStage = "hdctrld"; }
++                else if (RecoverStage3FullReload("full")) { ok = true; doneStage = "vollreset"; }
++            } else {
++                if ((ok = RecoverStage3FullReload(stage))) doneStage = "vollreset";
++            }
++
++            if (ok) {
++                g_recoveryCount.fetch_add(1, std::memory_order_acq_rel);
++                set_last_stage(doneStage);
++                g_needRestore.store(true, std::memory_order_release);
++            } else if (!IsShuttingDown()) {
++                g_cardState.store(CARD_FAILED, std::memory_order_release);
++                set_last_stage("fehlgeschlagen");
++            }
++            g_manualResetLastRc.store(ok ? 0 : 1, std::memory_order_release);
++            g_manualResetDoneId.store(reqId, std::memory_order_release);
++        }
++
++        static void *WatchdogThread(void *)
++        {
++            int stallLimitMs = 2500;
++            if (const char *envMs = getenv("EHD_STALL_MS")) {
++                int v = atoi(envMs);
++                if (v >= 500 && v <= 30000) stallLimitMs = v;
++            }
++
++            int prevStc = 0, prevRp = -1;
++            int64_t stallSinceMs = 0, nextFailedRetryMs = 0;
++
++            while (!wd_sleep_ms(200, true)) {
++                unsigned reqId = g_manualResetReqId.load(std::memory_order_acquire);
++                if (reqId != g_manualResetDoneId.load(std::memory_order_acquire)) {
++                    HandleManualReset(reqId);
++                    stallSinceMs = 0; prevRp = -1;
++                    nextFailedRetryMs = mono_ms() + 15000;
++                    continue;
++                }
++
++                int64_t now = mono_ms();
++                if (GetCardState() == CARD_FAILED) {
++                    if (now < nextFailedRetryMs) continue;
++                    if (RecoverStage3FullReload("full")) {
++                        g_recoveryCount.fetch_add(1, std::memory_order_acq_rel);
++                        set_last_stage("vollreset");
++                        g_needRestore.store(true, std::memory_order_release);
++                        stallSinceMs = 0; prevRp = -1;
++                    } else {
++                        nextFailedRetryMs = mono_ms() + 15000;
++                    }
++                    continue;
++                }
++
++                if (g_paused.load(std::memory_order_acquire) || g_stillPicture.load(std::memory_order_acquire)) {
++                    stallSinceMs = 0;
++                    continue;
++                }
++
++                bool pciOk = (hdshm_pci_present() != 0);
++                bool rootOk = pciOk && (hdshm_root_valid() != 0);
++                bool needTrigger = false;
++                int snapStc = 0, snapPts = 0, snapRp = -1, snapWp = -1, snapHdp = 0, snapHdc = 0, snapFrames = 0;
++
++                {
++                    ShmReadGuard guard;
++                    int64_t lastWait = g_lastWaitingMs.load(std::memory_order_acquire);
++                    bool recentWait = (lastWait > 0 && (now - lastWait) <= 1000);
++
++                    if (!rootOk || !hda) {
++                        if (recentWait || !pciOk) {
++                            if (stallSinceMs == 0) stallSinceMs = now;
++                            if (now - stallSinceMs >= stallLimitMs) needTrigger = true;
++                        } else {
++                            stallSinceMs = 0;
++                        }
++                    } else {
++                        snapHdp = hda->hdp_running;
++                        snapHdc = hda->hdc_running;
++                        snapStc = hda->player[0].hde_stc;
++                        snapPts = hda->player[0].hde_last_pts;
++                        snapFrames = hda->player[0].decoder_frames;
++                        bool hwPaused = (hda->player[0].pause != 0);
++
++                        if (chStream1.ch_ && chStream1.ch_->control_area && chStream1.ch_->control_area->mapped) {
++                            volatile hd_channel_control_t *q =
++                                (volatile hd_channel_control_t *)chStream1.ch_->control_area->mapped;
++                            snapRp = q->read_entry;
++                            snapWp = q->write_entry;
++                        }
++
++                        /* Stall detection also works under backpressure (review5.md #5):
++                         * decisive is whether data is waiting (ring, backpressure, or queued decoder frames)
++                         * and the player makes no progress. */
++                        bool queueHasData = (snapRp >= 0 && snapWp >= 0 && snapRp != snapWp);
++                        bool dataPending = queueHasData || recentWait ||
++                                           (g_playActive.load(std::memory_order_acquire) && snapFrames > 0);
++
++                        if (hwPaused || !dataPending) {
++                            stallSinceMs = 0;
++                            prevStc = snapStc;
++                            prevRp = snapRp;
++                        } else if (snapHdp && (snapStc != prevStc || snapRp != prevRp)) {
++                            stallSinceMs = 0;
++                            prevStc = snapStc;
++                            prevRp = snapRp;
++                        } else {
++                            if (stallSinceMs == 0) stallSinceMs = now;
++                            if (now - stallSinceMs >= stallLimitMs) needTrigger = true;
++                        }
++                    }
++                }
++
++                if (!needTrigger || IsShuttingDown()) continue;
++
++                g_cardState.store(CARD_STALLED, std::memory_order_release);
++                unsigned nstall = g_stallCount.fetch_add(1, std::memory_order_acq_rel) + 1;
++                esyslog_rb("eHD-Stillstand #%u erkannt (pci=%d hdc=%d hdp=%d stc=%d pts=%d frames=%d stream_rw=%d/%d)\n",
++                           nstall, (int)pciOk, snapHdc, snapHdp, snapStc, snapPts, snapFrames, snapRp, snapWp);
++
++                bool recovered = false;
++                const char *stageName = "fehlgeschlagen";
++                if (pciOk && RecoverStage1Channels(snapStc, snapRp)) { recovered = true; stageName = "kanaele"; }
++                else if (pciOk && RecoverStage2Hdctrld()) { recovered = true; stageName = "hdctrld"; }
++                else if (RecoverStage3FullReload("full")) { recovered = true; stageName = "vollreset"; }
++
++                if (IsShuttingDown()) break;
++                if (recovered) {
++                    g_recoveryCount.fetch_add(1, std::memory_order_acq_rel);
++                    set_last_stage(stageName);
++                    g_needRestore.store(true, std::memory_order_release);
++                    stallSinceMs = 0; prevRp = -1;
++                } else {
++                    g_cardState.store(CARD_FAILED, std::memory_order_release);
++                    set_last_stage("fehlgeschlagen");
++                    esyslog_rb("eHD-Wiederherstellung fehlgeschlagen; VDR bleibt ohne Ausgabe bedienbar.\n");
++                    nextFailedRetryMs = mono_ms() + 15000;
++                    stallSinceMs = 0;
++                }
++            }
++
++            pthread_mutex_lock(&g_wdMutex);
++            g_wdExited = true;
++            pthread_cond_broadcast(&g_wdDoneCond);
++            pthread_mutex_unlock(&g_wdMutex);
++            return NULL;
++        }
++
++        void StartWatchdog()
++        {
++            pthread_mutex_lock(&g_wdMutex);
++            if (!g_wdCondInit) {
++                pthread_condattr_t attr;
++                pthread_condattr_init(&attr);
++                pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
++                pthread_cond_init(&g_wdCond, &attr);
++                pthread_cond_init(&g_wdDoneCond, &attr);
++                pthread_condattr_destroy(&attr);
++                g_wdCondInit = true;
++            }
++            if (!g_wdRunning) {
++                g_wdStop = false;
++                g_wdExited = false;
++                if (pthread_create(&g_wdThread, NULL, WatchdogThread, NULL) == 0)
++                    g_wdRunning = true;
++                else
++                    g_wdExited = true;
++            }
++            pthread_mutex_unlock(&g_wdMutex);
++        }
++
++        bool StopWatchdog() NO_THROW
++        {
++            pthread_mutex_lock(&g_wdMutex);
++            g_wdStop = true;
++            if (g_wdCondInit) pthread_cond_broadcast(&g_wdCond);
++            if (!g_wdRunning) {
++                bool exited = g_wdExited;
++                pthread_mutex_unlock(&g_wdMutex);
++                return exited;
++            }
++            struct timespec ts = mono_deadline(1500);
++            while (!g_wdExited) {
++                if (pthread_cond_timedwait(&g_wdDoneCond, &g_wdMutex, &ts) == ETIMEDOUT)
+                     break;
+-		default:
+-		    fps =  50;
+             }
++            bool exited = g_wdExited;
++            pthread_t tid = g_wdThread;
++            g_wdRunning = false;
++            pthread_mutex_unlock(&g_wdMutex);
++
++            if (exited) { pthread_join(tid, NULL); return true; }
++            esyslog_rb("StopWatchdog: Watchdog-Thread reagierte nicht innerhalb 1,5 s, loese ab\n");
++            pthread_detach(tid);
++            return false;
++        }
+ 
++        void Exit() NO_THROW
++        {
++            RequestShutdown();
++            if (!StopWatchdog()) {
++                /* Detached watchdog may still hold mappings until process exit; never block SIGTERM (review5.md #2). */
++                return;
++            }
+ 
+-            if (width)
+-            {
+-                hda->video_mode.width=width;
+-                hda->video_mode.height=height;
+-                hda->video_mode.interlace=interlaced;
+-                hda->video_mode.framerate=fps;
+-                hda->video_mode.norm=RBSetup.HDresolution == 4 || RBSetup.HDnorm == 2 ? 1 : 0; //video_mode.norm not use in original hdplayer, used in my for auto framerate
+-                dsyslog_rb("HdCommChannel::SetVideomode(%i) => width=%d height=%d interlaced=%d fps=%d\n", HDaspect, width, height, interlaced, fps);
+-            }
+-            hda->video_mode.deinterlacer=RBSetup.HDdeint;
+-            hda->video_mode.auto_format=RBSetup.HDauto_format;
+-            dsyslog_rb("HdCommChannel::SetVideomode(%i) => deinterlacer=%d auto_format=%d\n", HDaspect, RBSetup.HDdeint, RBSetup.HDauto_format);
+-            hda->video_mode.changed++;
++            bool pciOk = (hdshm_pci_present() != 0);
++            struct timespec ts = mono_deadline(500);
++            if (pthread_rwlock_clockwrlock(&g_shmRwLock, CLOCK_MONOTONIC, &ts) != 0)
++                return;
++
++            hd_channel_t *old1 = chStream1.SwapHandle(NULL);
++            hd_channel_t *old2 = chOsd.SwapHandle(NULL);
++            hdshm_area_t *oldArea = hdaArea;
++            if (hda != NULL && pciOk) {
++                hda->player[0].data_generation = hda->player[0].data_generation + 1;
++                hda->hd_shutdown = 0;
++                hda->osd_dont_touch = 1;
++                hda->osd_hidden = 1;
++                hda->hdp_enable = 0;
++                __sync_synchronize();
++            }
++            hdaArea = NULL;
++            hda = NULL;
++            pthread_rwlock_unlock(&g_shmRwLock);
+ 
+-	    SetAspect(HDaspect);
++            if (old1) hd_channel_close(old1);
++            if (old2) hd_channel_close(old2);
++            if (oldArea) hd_free_area(oldArea);
++            ::hd_deinit(0);
++            (void)hdshm_bar1_use_lock(0);
+         }
+ 
+         int InitHda()
+         {
+             dsyslog_rb("HDE: start\n");
+-            ::hdshm_area_t *area;
+-            int nmax = 15;
++            g_shuttingDown.store(false, std::memory_order_release);
+ 
+-            if (::hd_init(0) != 0)
+-            {
+-                esyslog_rb("HDE: Unable to open hdshm device. Using dummy device.\n");
+-//                REEL_THROW();
+-                hda=(::hd_data_t*)malloc(sizeof(::hd_data_t));  // GA: Don't crash if no HD was found
+-                memset((void*)hda,0,sizeof(::hd_data_t));
++            /* MUST NOT map BAR1 if exclusive reset lock is held (review5.md #1). */
++            if (hdshm_bar1_use_lock(1) != 0) {
++                esyslog_rb("HDE: BAR1-Sperre nicht erhalten (Reset aktiv?), breche ab.\n");
+                 return 1;
+             }
+-
+-	        // Be tolerant...
+-            for(int n = 0; n < nmax ; n++) {
+-                dsyslog_rb("HDE: try to get area id=%d (%d/%d)\n", HDID_HDA, n, nmax);
+-		        area = ::hd_get_area(HDID_HDA);
+-		        if (area)
+-			        break;
+-                sleep(1);
+-	        }
+-	    
+-	        if (area)
+-                dsyslog_rb("HDE control area: %p, mapped %p, pyhs 0x%lx, len 0x%x, hdp_running=%i, hdc_running=%i\n",area,
+-    	            area->mapped, area->physical, area->length,
+-    	              ((::hd_data_t volatile *)area->mapped)->hdp_running,((::hd_data_t volatile *)area->mapped)->hdc_running);
+-            else
+-            { // Create dummy
+-                esyslog_rb("HDE: can't get control area (hdctrld not running on HDE?). Using dummy.\n");
+-                int area_size = ALIGN_UP(sizeof(hd_data_t), 2*4096);
+-		        ::hdshm_reset();
+-                area = hd_create_area(HDID_HDA, NULL, area_size, HDSHM_MEM_HD);
++            if (::hd_init(0) != 0) {
++                (void)hdshm_bar1_use_lock(0);
++                esyslog_rb("HDE: Unable to open hdshm device.\n");
++                return 1;
+             }
+ 
+-            if (!area)
+-            {
++            ::hdshm_area_t *area = NULL;
++            int64_t deadline = mono_ms() + 3000;
++            while (!IsShuttingDown()) {
++                if ((area = ::hd_get_area(HDID_HDA)) != NULL) break;
++                if (mono_ms() >= deadline) break;
++                usleep(100000);
++            }
++            if (!area) {
+                 esyslog_rb("HDE: unable to get control area.\n");
++                ::hd_deinit(0);
++                (void)hdshm_bar1_use_lock(0);
+                 return 1;
+-//                REEL_THROW();
+             }
+ 
+             hdaArea = area;
+             hda = (::hd_data_t volatile *)area->mapped;
+-            /* If ehd-ctl already booted a fresh running hdplayer, attach directly. */
+             if (!hda->hdp_running || hda->hd_shutdown) {
+                 hda->hd_shutdown = 0;
+-                for(int n=0; n<= nmax; n++) {
+-                    hda->hdp_enable = 1;
+-                    if (hda->hdp_running)
+-                        break;
+-                    isyslog_rb("HDE: wait for hdplayer (%i/%i)\n", n, nmax);
+-                    sleep(1);
+-                }
++                hda->hdp_enable = 1;
++                __sync_synchronize();
++                int64_t waitEnd = mono_ms() + 2500;
++                while (!hda->hdp_running && !IsShuttingDown() && mono_ms() < waitEnd)
++                    usleep(100000);
+             }
+-            if (hda->hdp_running) {
+-                isyslog_rb("HDE: hdplayer is running\n");
+-	        } else {
+-                esyslog_rb("HDE: hdplayer is NOT running\n");
+-		        return 1;
+-            };
++            g_cardState.store(hda->hdp_running ? CARD_HEALTHY : CARD_STALLED, std::memory_order_release);
+             hda->hd_shutdown = 0;
+-            hda->osd_dont_touch=0;
+-            hda->osd_hidden=0;
+-            isyslog_rb("HDE: InitHda successful");
++            hda->osd_dont_touch = 0;
++            hda->osd_hidden = 0;
++            __sync_synchronize();
++            isyslog_rb("HDE: InitHda finished (hdp_running=%d)\n", hda->hdp_running);
+             return 0;
+         }
++
++        int Init()
++        {
++            pthread_rwlock_wrlock(&g_shmRwLock);
++            int rc = InitHda();
++            pthread_rwlock_unlock(&g_shmRwLock);
++            if (rc == 0) {
++                chStream1.Open(HDCH_STREAM1, 2000);
++                chOsd.Open(HDCH_OSD, 2000);
++            }
++            return rc;
++        }
+     }
+ }
+-
+-// vim: ts=4 sw=4 et
+--- a/HdCommChannel.h	2022-06-06 07:58:30.000000000 +0200
++++ b/HdCommChannel.h	2026-12-27 01:32:37.067092834 +0100
+@@ -1,33 +1,17 @@
+ /***************************************************************************
+  *   Copyright (C) 2005 by Reel Multimedia                                 *
+- *                                                                         *
+- *                                                                         *
+- *   This program is free software; you can redistribute it and/or modify  *
+- *   it under the terms of the GNU General Public License as published by  *
+- *   the Free Software Foundation; either version 2 of the License, or     *
+- *   (at your option) any later version.                                   *
+- *                                                                         *
+- *   This program is distributed in the hope that it will be useful,       *
+- *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+- *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+- *   GNU General Public License for more details.                          *
+- *                                                                         *
+- *   You should have received a copy of the GNU General Public License     *
+- *   along with this program; if not, write to the                         *
+- *   Free Software Foundation, Inc.,                                       *
+- *   59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.             *
++ *   Hardened non-blocking & watchdog-supervised eHD channel layer.        *
+  ***************************************************************************/
+ 
+-// HdCommChannel.h
+-
+ #ifndef HD_COMM_CHANNEL_H_INCLUDED
+ #define HD_COMM_CHANNEL_H_INCLUDED
+ 
+ #include "Mutex.h"
+ #include "Reel.h"
+-
+ #include "BspCommChannel.h"
+ 
++#include <pthread.h>
++#include <stddef.h>
+ #include <hdchannel.h>
+ #include <hdshm_user_structs.h>
+ 
+@@ -37,6 +21,34 @@
+ 
+     namespace HdCommChannel
+     {
++        enum CardState {
++            CARD_HEALTHY    = 0,
++            CARD_STALLED    = 1,
++            CARD_RECOVERING = 2,
++            CARD_FAILED     = 3
++        };
++
++        class ShmReadGuard
++        {
++            public:
++                ShmReadGuard() NO_THROW;
++                ~ShmReadGuard() NO_THROW;
++            private:
++                ShmReadGuard(ShmReadGuard const &);
++                ShmReadGuard &operator=(ShmReadGuard const &);
++        };
++
++        class ShmTryReadGuard
++        {
++            public:
++                ShmTryReadGuard() NO_THROW;
++                ~ShmTryReadGuard() NO_THROW;
++                bool Locked() const NO_THROW { return locked_; }
++            private:
++                bool locked_;
++                ShmTryReadGuard(ShmTryReadGuard const &);
++                ShmTryReadGuard &operator=(ShmTryReadGuard const &);
++        };
+ 
+         int InitHda();
+ 
+@@ -46,47 +58,78 @@
+                 Channel();
+                 ~Channel() NO_THROW;
+ 
+-                void Open(int chNum);
+-
++                bool Open(int chNum, int maxWaitMs = 2000);
+                 void Close() NO_THROW;
++                hd_channel_t *SwapHandle(hd_channel_t *newHandle) NO_THROW;
+ 
+-                void SendPacket(UInt type, hd_packet_header_t &header, int headerSize,
+-                        Byte const *data, int dataSize);
++                bool SendPacket(UInt type, hd_packet_header_t &header, int headerSize,
++                                Byte const *data, int dataSize, int maxWaitMs = -1);
+ 
+-                template<typename T> void SendPacket(UInt type, T &header, 
+-                         Byte const *data, int dataSize);
++                template<typename T> bool SendPacket(UInt type, T &header,
++                                                     Byte const *data, int dataSize,
++                                                     int maxWaitMs = -1);
++
++                bool Invalidate(int timeoutMs = 10) NO_THROW;
++                bool HasRoom(int minBytes, int minFreeSlots) NO_THROW;
++                bool IsEmpty() NO_THROW;
+ 
+             public:
+                 hd_channel_t *ch_;
+             private:
+-                Mutex mutex_;
++                bool LockTimed(int timeoutMs) NO_THROW;
++                void Unlock() NO_THROW;
++                pthread_mutex_t chMutex_;
+                 unsigned int packetSeqNr_;
+         };
+ 
+         void Exit() NO_THROW;
+-
+         int Init();
+ 
+-        void SetAspect(int HDaspect = -1);
++        void StartWatchdog();
++        bool StopWatchdog() NO_THROW;
++        void RequestShutdown() NO_THROW;
++        bool IsShuttingDown() NO_THROW;
++        bool IsCardHealthy() NO_THROW;
++        CardState GetCardState() NO_THROW;
++
++        void SetPlaybackPaused(bool paused) NO_THROW;
++        void SetStillPicture(bool still) NO_THROW;
++        void SetPlayActive(bool active) NO_THROW;
++        void NoteDataWaiting() NO_THROW;
++        inline void NoteStreamActivity() NO_THROW { NoteDataWaiting(); }
++        bool ConsumeRestoreNeeded() NO_THROW;
++
++        unsigned RequestManualReset(const char *stage) NO_THROW;
++        void GetManualResetStatus(unsigned &reqIdOut, unsigned &doneIdOut, int &lastRcOut) NO_THROW;
++        void GetWatchdogStats(int &stateOut, unsigned &stallsOut, unsigned &recoveriesOut,
++                              char *stageBuf, size_t stageSz) NO_THROW;
++
++        void RegisterFbCallbacks(void (*unmapCb)(), void (*remapCb)(), void (*redrawCb)()) NO_THROW;
++        void RegisterOsdRecoverCallback(void (*cb)()) NO_THROW;
++        void RegisterVideoSyncResetCallback(void (*cb)()) NO_THROW;
++        void NotifyOsdRecovered() NO_THROW;
+ 
++        void SetAspect(int HDaspect = -1, bool force = false);
+         void SetVideomode(int HDaspect = -1);
++        void SetPicture(ReelBoxSetup *rb, bool force = false);
++        void SetHWControl(ReelBoxSetup *rb);
++        void SetVolume(int volume);
+ 
+-	void SetHWControl(ReelBoxSetup *rb);
+-
+-	void SetVolume(int volume);
+-
+-	void SetPicture(ReelBoxSetup *rb);
+-	
+-        template<typename T>
+-            inline void Channel::SendPacket(UInt type, T &header,
+-                    Byte const *data, int dataSize)
+-            {
+-                SendPacket(type, header.header, sizeof(T), data, dataSize);
+-            }
+-
+-        extern ::hd_data_t volatile *hda;
+         extern Channel chStream1;
+         extern Channel chOsd;
++        extern ::hd_data_t volatile *hda;
++        extern int aspect_changed;
++        extern int aspect_w;
++        extern int aspect_h;
++        extern int last_aspect_w;
++        extern int last_aspect_h;
++
++        template<typename T>
++        inline bool Channel::SendPacket(UInt type, T &header, Byte const *data,
++                                        int dataSize, int maxWaitMs)
++        {
++            return SendPacket(type, header.header, sizeof(T), data, dataSize, maxWaitMs);
++        }
+     }
+ }
+ 
+--- a/HdFbTrueColorOsd.c	2026-12-27 01:30:57.415244235 +0100
++++ b/HdFbTrueColorOsd.c	2026-12-27 01:30:57.431244211 +0100
+@@ -124,37 +124,45 @@
+         }
+     }
+ 
++    static pthread_mutex_t g_fbOsdMutex = PTHREAD_MUTEX_INITIALIZER;
++
+     static inline void FlushOsd(osd_t *osd) {
+-	    DEBUG_RB_OSD_FL("called\n");
+-        if (HdCommChannel::hda->osd_dont_touch&~4) {
+-            DEBUG_RB_OSD("blocked by 'dont-touch' bit active\n");
++        DEBUG_RB_OSD_FL("called\n");
++        if (!osd || !osd->buffer)
++            return;
++        if (HdCommChannel::IsShuttingDown() || !HdCommChannel::IsCardHealthy())
+             return;
++        {
++            HdCommChannel::ShmReadGuard guard;
++            if (!HdCommChannel::hda || (HdCommChannel::hda->osd_dont_touch & ~4))
++                return;
+         }
+-        //HdCommChannel::hda->plane[2].alpha = 255;
+-        //HdCommChannel::hda->plane[2].changed++;                
+ 
++        pthread_mutex_lock(&g_fbOsdMutex);
++        if (!osd->data) {
++            pthread_mutex_unlock(&g_fbOsdMutex);
++            return;
++        }
+         int x0 = dirtyArea_.x0 < 0 ? 0 : dirtyArea_.x0;
+         int y0 = dirtyArea_.y0 < 0 ? 0 : dirtyArea_.y0;
+         int x1 = dirtyArea_.x1 > (int)osd->width ? (int)osd->width : dirtyArea_.x1;
+         int y1 = dirtyArea_.y1 > (int)osd->height ? (int)osd->height : dirtyArea_.y1;
+         int lines = y1 - y0;
+         int pixels = x1 - x0;
+-        if (lines <= 0 || pixels <= 0) {
+-            DEBUG_RB_OSD_FL("called but nothing dirty to flush\n");
+-            return;
+-        }
+-        for (int i = 0; i < lines; i++) {
+-            volatile uint32_t *dst = (volatile uint32_t *)osd->data + (size_t)(y0 + i) * osd->width + x0;
+-            const uint32_t *src = (const uint32_t *)osd->buffer + (size_t)(y0 + i) * osd->width + x0;
+-            for (int j = 0; j < pixels; j++)
+-                dst[j] = src[j];
++        if (lines > 0 && pixels > 0) {
++            for (int i = 0; i < lines; i++) {
++                volatile uint32_t *dst = (volatile uint32_t *)osd->data + (size_t)(y0 + i) * osd->width + x0;
++                const uint32_t *src = (const uint32_t *)osd->buffer + (size_t)(y0 + i) * osd->width + x0;
++                for (int j = 0; j < pixels; j++)
++                    dst[j] = src[j];
++            }
++            __sync_synchronize();
++            dirtyArea_.x0 = osd->width - 1;
++            dirtyArea_.y0 = osd->height - 1;
++            dirtyArea_.x1 = 0;
++            dirtyArea_.y1 = 0;
+         }
+-        __sync_synchronize();
+-        // reset dirty area to "nothing"
+-        dirtyArea_.x0 = osd->width-1;
+-        dirtyArea_.y0 = osd->height-1;
+-        dirtyArea_.x1 = 0;
+-        dirtyArea_.y1 = 0;
++        pthread_mutex_unlock(&g_fbOsdMutex);
+     }
+ 
+     static bool inline ClipArea(osd_t *osd, unsigned int *l,unsigned  int *t,unsigned  int *r,unsigned  int *b) {
+@@ -167,17 +175,61 @@
+         return *l < *r && *t < *b;
+     }
+ 
++    void HdFbTrueColorOsd::UnmapDirectFb() {
++        pthread_mutex_lock(&g_fbOsdMutex);
++        if (osd && osd->data && osd->map_len > 0) {
++            hdshm_unmap_fb(osd->data, osd->map_len);
++            osd->data = NULL;
++            osd->map_len = 0;
++        }
++        pthread_mutex_unlock(&g_fbOsdMutex);
++    }
++
++    void HdFbTrueColorOsd::RemapDirectFb() {
++        pthread_mutex_lock(&g_fbOsdMutex);
++        if (osd && !osd->data) {
++            size_t map_len = 0;
++            void *direct_fb = hdshm_map_fb(&map_len);
++            if (direct_fb) {
++                osd->data = (unsigned char *)direct_fb;
++                osd->map_len = map_len;
++            }
++        }
++        pthread_mutex_unlock(&g_fbOsdMutex);
++    }
++
++    void HdFbTrueColorOsd::ForceFullRedraw() {
++        RemapDirectFb();
++        pthread_mutex_lock(&g_fbOsdMutex);
++        if (osd && osd->buffer && osd->data) {
++            volatile uint32_t *dst = (volatile uint32_t *)osd->data;
++            const uint32_t *src = (const uint32_t *)osd->buffer;
++            size_t total = (size_t)osd->width * osd->height;
++            for (size_t k = 0; k < total; k++)
++                dst[k] = src[k];
++            __sync_synchronize();
++        }
++        pthread_mutex_unlock(&g_fbOsdMutex);
++        hdcmd_osd_flush bco = {HDCMD_OSD_FLUSH, 1};
++        hd_packet_es_data_t packet;
++        memset(&packet, 0, sizeof(packet));
++        HdCommChannel::chOsd.SendPacket(HD_PACKET_OSD, packet, (const Reel::Byte *)&bco, sizeof(bco));
++    }
++
+     void HdFbTrueColorOsd::ClearOsd(osd_t *osd) {
+-	    DEBUG_RB_OSD("called\n");
+-        if(osd && osd->buffer && osd->data) {
+-	        DEBUG_RB_OSD("clear buffer width=%d height=%d bpp=%d\n", osd->width, osd->height, osd->bpp);
+-            memset(osd->buffer, 0x00, osd->width*osd->height*osd->bpp);
++        DEBUG_RB_OSD("called\n");
++        if (!osd || !osd->buffer)
++            return;
++        pthread_mutex_lock(&g_fbOsdMutex);
++        memset(osd->buffer, 0x00, osd->width * osd->height * osd->bpp);
++        if (osd->data && HdCommChannel::IsCardHealthy() && !HdCommChannel::IsShuttingDown()) {
+             volatile uint32_t *dst = (volatile uint32_t *)osd->data;
+             size_t total = (size_t)osd->width * osd->height;
+             for (size_t k = 0; k < total; k++)
+                 dst[k] = 0;
+             __sync_synchronize();
+         }
++        pthread_mutex_unlock(&g_fbOsdMutex);
+     }
+ 
+     void HdFbTrueColorOsd::SendOsdCmd(void const *bco, UInt bcoSize, void const *payload, UInt payloadSize)
+@@ -238,7 +290,7 @@
+     {
+ 	    DEBUG_RB_OSD("called with left=%d top=%d\n", left, top);
+         int ret = 0;
+-        hdCachedFonts_ = HdCommChannel::hda->osd_cached_fonts;
++        hdCachedFonts_ = NULL;
+         //cachedImages_ = HdCommChannel::hda->osd_cached_images;
+         
+ #if 0
+@@ -253,18 +305,19 @@
+             cacheBitmap = new cBitmap(720, 576, 8, 0, 0);
+ #endif
+ 
+-        //std::cout << "OSD: " << osd << std::endl;
+-        if(osd == NULL || (osd->data == NULL && osd->buffer == NULL)) {
++        if (osd == NULL || (osd->data == NULL && osd->buffer == NULL)) {
+             ret = new_osd();
+             if (ret != 0) {
+-	            esyslog_rb("can't create Framebuffer TrueColor OSD on HDE\n");
+-                exit(1);
+-            };
+-        };
++                esyslog_rb("can't create Framebuffer TrueColor OSD on HDE\n");
++            }
++        }
+ 
+-        if(255 != HdCommChannel::hda->plane[2].alpha) {
+-            HdCommChannel::hda->plane[2].alpha = 255;
+-            HdCommChannel::hda->plane[2].changed++;                
++        if (HdCommChannel::IsCardHealthy()) {
++            HdCommChannel::ShmReadGuard guard;
++            if (HdCommChannel::hda && 255 != HdCommChannel::hda->plane[2].alpha) {
++                HdCommChannel::hda->plane[2].alpha = 255;
++                HdCommChannel::hda->plane[2].changed = HdCommChannel::hda->plane[2].changed + 1;
++            }
+         }
+ 
+         // reset dirty area to "nothing"
+@@ -285,41 +338,50 @@
+         }
+         osd->fd = -1;
+ 
+-        /* Direct PCI BAR1 framebuffer (no kernel hde_fb driver required). */
++        /* Direct PCI BAR1 framebuffer (or RAM shadow buffer if card is currently reloading). */
++        osd->bpp = EHD_FB_BPP;
++        osd->width = EHD_FB_WIDTH;
++        osd->height = EHD_FB_HEIGHT;
++        osd->buffer = (unsigned char *)calloc(1, osd->bpp * osd->width * osd->height);
++        if (!osd->buffer) {
++            free(osd);
++            osd = NULL;
++            return 1;
++        }
++        if (!mySavedRegion)
++            mySavedRegion = (unsigned char *)calloc(1, osd->bpp * osd->width * osd->height);
++
+         size_t map_len = 0;
+         void *direct_fb = hdshm_map_fb(&map_len);
+         if (direct_fb) {
+-            osd->bpp = EHD_FB_BPP;
+-            osd->width = EHD_FB_WIDTH;
+-            osd->height = EHD_FB_HEIGHT;
+             osd->data = (unsigned char *)direct_fb;
+             osd->map_len = map_len;
+-            osd->buffer = (unsigned char *)calloc(1, osd->bpp * osd->width * osd->height);
+-            if (!osd->buffer) {
+-                hdshm_unmap_fb(direct_fb, map_len);
+-                free(osd);
+-                osd = NULL;
+-                return 1;
+-            }
+-            if (!mySavedRegion)
+-                mySavedRegion = (unsigned char *)calloc(1, osd->bpp * osd->width * osd->height);
+-            if (HdCommChannel::hda) {
+-                HdCommChannel::hda->plane[2].w = (int)osd->width;
+-                HdCommChannel::hda->plane[2].h = (int)osd->height;
+-                HdCommChannel::hda->plane[2].x = 0;
+-                HdCommChannel::hda->plane[2].y = 0;
+-                HdCommChannel::hda->plane[2].ws = 0;
+-                HdCommChannel::hda->plane[2].hs = 0;
+-                HdCommChannel::hda->plane[2].mode = 0x41;
+-                HdCommChannel::hda->plane[2].alpha = 255;
+-                HdCommChannel::hda->plane[2].enable = 1;
+-                HdCommChannel::hda->plane[2].osd_scale = HD_VM_SCALE_FB_FIT;
+-                HdCommChannel::hda->plane[2].changed++;
++            if (HdCommChannel::IsCardHealthy()) {
++                HdCommChannel::ShmReadGuard guard;
++                if (HdCommChannel::hda) {
++                    HdCommChannel::hda->plane[2].w = (int)osd->width;
++                    HdCommChannel::hda->plane[2].h = (int)osd->height;
++                    HdCommChannel::hda->plane[2].x = 0;
++                    HdCommChannel::hda->plane[2].y = 0;
++                    HdCommChannel::hda->plane[2].ws = 0;
++                    HdCommChannel::hda->plane[2].hs = 0;
++                    HdCommChannel::hda->plane[2].mode = 0x41;
++                    HdCommChannel::hda->plane[2].alpha = 255;
++                    HdCommChannel::hda->plane[2].enable = 1;
++                    HdCommChannel::hda->plane[2].osd_scale = HD_VM_SCALE_FB_FIT;
++                    __sync_synchronize();
++                    HdCommChannel::hda->plane[2].changed = HdCommChannel::hda->plane[2].changed + 1;
++                }
+             }
+             isyslog_rb("TrueColor-OSD direkt ueber BAR1+0x3600000 (%ux%ux%u)\n",
+                        osd->width, osd->height, osd->bpp * 8);
+-            return 0;
++        } else {
++            isyslog_rb("TrueColor-OSD im RAM-Schattenpuffer (Karte derzeit nicht verfuegbar)\n");
+         }
++        HdCommChannel::RegisterFbCallbacks(&HdFbTrueColorOsd::UnmapDirectFb,
++                                           &HdFbTrueColorOsd::RemapDirectFb,
++                                           &HdFbTrueColorOsd::ForceFullRedraw);
++        return 0;
+ 
+         osd->fd = open(fbdev, O_RDWR|O_NDELAY);
+         if(osd->fd==-1) {
+@@ -418,17 +480,23 @@
+ 
+             ClearOsd(osd);
+ 
+-            // if Active draw
+             if (On)
+             {
+-                HdCommChannel::hda->osd_dont_touch|=4;
+-                // should flush only if something is already drawn
+-                dirty_ =  true;
++                if (HdCommChannel::IsCardHealthy()) {
++                    HdCommChannel::ShmReadGuard guard;
++                    if (HdCommChannel::hda)
++                        HdCommChannel::hda->osd_dont_touch |= 4;
++                }
++                dirty_ = true;
+                 Flush();
+             } else {
+-                HdCommChannel::hda->osd_dont_touch&=~4;
++                if (HdCommChannel::IsCardHealthy()) {
++                    HdCommChannel::ShmReadGuard guard;
++                    if (HdCommChannel::hda)
++                        HdCommChannel::hda->osd_dont_touch &= ~4;
++                }
+                 hdcmd_osd_clear_t const bco = {HDCMD_OSD_CLEAR, 0, 0, 720, 576};
+-                SendOsdCmd(bco); // Allow Xine to draw its content if available
++                SendOsdCmd(bco);
+             }
+         }// if
+ 
+@@ -462,18 +530,18 @@
+         }
+ #endif
+ 
+-        // Search cache for font.
+         for (int n = 0; n < HDOSD_MAX_CACHED_FONTS; ++n)
+         {
+-            if (!hdCachedFonts_[n])
+-            {
+-                cachedFonts_[n] = 0;
++            int cached = 0;
++            if (HdCommChannel::IsCardHealthy()) {
++                HdCommChannel::ShmReadGuard guard;
++                if (HdCommChannel::hda)
++                    cached = HdCommChannel::hda->osd_cached_fonts[n];
+             }
++            if (!cached)
++                cachedFonts_[n] = 0;
+             if (&font == cachedFonts_[n])
+-            {
+-                // Cache hit, return index.
+                 return n;
+-            }
+         }
+ 
+         int const fontHeight = font.Height();
+--- a/HdFbTrueColorOsd.h	2026-12-27 01:30:57.415244235 +0100
++++ b/HdFbTrueColorOsd.h	2026-12-27 01:30:57.431244211 +0100
+@@ -148,6 +148,10 @@
+ 
+ 	/* override */ cPixmap *CreatePixmap(int Layer, const cRect &ViewPort, const cRect &DrawPort = cRect::Null);
+ 
++        static void UnmapDirectFb();
++        static void RemapDirectFb();
++        static void ForceFullRedraw();
++
+     private:
+         // No assigning or copying
+         HdFbTrueColorOsd(const HdFbTrueColorOsd &);
+--- a/HdOsd.c	2022-06-06 07:58:30.000000000 +0200
++++ b/HdOsd.c	2026-12-27 01:30:57.439244199 +0100
+@@ -58,16 +58,22 @@
+ 	    }
+ 	    max_x=min_x=0;
+ 	    max_y=min_y=0;
+-	    last_numColors=0;
++	    last_numColors = 0;
+             instance_ = this;
++            HdCommChannel::RegisterOsdRecoverCallback(&HdOsd::OnCardRecovered);
+     }
+-    
++
++    void HdOsd::OnCardRecovered()
++    {
++        if (instance_)
++            instance_->last_numColors = 0;
++    }
++
+     HdOsd::~HdOsd()
+     {
+         DEBUG_RB_OSD("called\n");
+-        //if (Active())
+-            //Clear(min_x, min_y, max_x, max_y);
+-        instance_ = this;
++        if (instance_ == this)
++            instance_ = NULL;
+ #if APIVERSNUM >= 10509 || defined(REELVDR)
+         SetActive(false);
+ #else 
+@@ -206,14 +212,19 @@
+                 for(n=0;n<numColors;n++)
+                     bco->palette[n]=palette[n];
+ 
+-			    SendOsdCmd(bco, sizeof(hdcmd_osd_palette_t)+numColors*sizeof(int)); 
++			    bool palOk = SendOsdCmd(bco, sizeof(hdcmd_osd_palette_t)+numColors*sizeof(int)); 
++                free(buff);
++			    if (!palOk) {
++			        bitmap.Clean();
++			        return;
++			    }
+ 			    last_numColors=numColors;
+ 			    memcpy(last_palette,palette,sizeof(int)*numColors);
+-                free(buff);
+ 		    }		  
+ #define BLOCK_HEIGHT 16
+ 
+ 		    h=height;
++		    bool drawOk = true;
+ 	    
+ 		    while(h>0) 
+ 		    {
+@@ -237,17 +248,22 @@
+ 				    for(n=0;n<hh;n++)
+ 					    memcpy((char*)(&bco->data)+width*n,bitmap.Data(x1, yy+n),width);
+ 
+-				    SendOsdCmd(bco, sizeof(hdcmd_osd_draw8_t) + hh*width);
+-				    h=h-hh;
+-				    y+=BLOCK_HEIGHT;
+-			            free(buff);
++				    bool ok = SendOsdCmd(bco, sizeof(hdcmd_osd_draw8_t) + hh*width);
++				    h = h - hh;
++				    y += BLOCK_HEIGHT;
++				    free(buff);
++				    if (!ok) {
++				        drawOk = false;
++				        h = 0;
++				        break;
++				    }
+ 			    }
+ 		    }
+-            hdcmd_osd_flush bco;
+-
+-            bco.cmd = HDCMD_OSD_FLUSH;
+-        
+-            SendOsdCmd(bco);
++            if (drawOk) {
++                hdcmd_osd_flush bco;
++                bco.cmd = HDCMD_OSD_FLUSH;
++                SendOsdCmd(bco);
++            }
+ 
+   //error_out:	    
+ 
+@@ -269,21 +285,21 @@
+         }
+     }
+ 
+-    void HdOsd::SendOsdCmd(void const *bco, UInt bcoSize, void const *payload, UInt payloadSize)
++    bool HdOsd::SendOsdCmd(void const *bco, UInt bcoSize, void const *payload, UInt payloadSize)
+     {
+         DEBUG_RB_OSD("called with bcoSize=%d payloadSize=%d\n", bcoSize, payloadSize);
+-        void *buffer = (void*)malloc(payloadSize + bcoSize);
+-
++        void *buffer = malloc(payloadSize + bcoSize);
++        if (!buffer)
++            return false;
+         std::memcpy(buffer, bco, bcoSize);
+         if (payloadSize)
+-        {
+             std::memcpy(static_cast<Byte *>(buffer) + bcoSize, payload, payloadSize);
+-        }
+ 
+         hd_packet_es_data_t packet;
+-        //printf("sendpacket!\n");
+-        HdCommChannel::chOsd.SendPacket(HD_PACKET_OSD, packet, (Reel::Byte*)buffer, bcoSize + payloadSize);
++        memset(&packet, 0, sizeof(packet));
++        bool ok = HdCommChannel::chOsd.SendPacket(HD_PACKET_OSD, packet, (Reel::Byte *)buffer, bcoSize + payloadSize);
+         free(buffer);
++        return ok;
+     }
+ 
+ #if APIVERSNUM >= 10509 || defined(REELVDR)
+--- a/HdOsd.h	2022-06-06 07:58:30.000000000 +0200
++++ b/HdOsd.h	2026-12-27 01:30:57.431244211 +0100
+@@ -48,6 +48,7 @@
+         void ScaleToVideoPlane();
+ 
+         static HdOsd *GetInstance();
++        static void OnCardRecovered();
+ 
+     private:
+         // No assigning or copying
+@@ -57,9 +58,9 @@
+         void Clear(int x, int y, int x1, int y1);
+         void FlushBitmap(cBitmap &bitmap, bool full);
+ 
+-        void SendOsdCmd(void const *bco, UInt bcoSize, void const *payload = 0, UInt payloadSize = 0);
++        bool SendOsdCmd(void const *bco, UInt bcoSize, void const *payload = 0, UInt payloadSize = 0);
+         template<typename T>
+-        void SendOsdCmd(T const &bco, void const *payload = 0, UInt payloadSize = 0);
++        bool SendOsdCmd(T const &bco, void const *payload = 0, UInt payloadSize = 0);
+  
+         int lPos, tPos; // Osd screen coordinates (left, top)
+             
+@@ -76,7 +77,7 @@
+     };
+ 
+     template<typename T>
+-    inline void HdOsd::SendOsdCmd(T const &bco, void const *payload, UInt payloadSize)
++    inline bool HdOsd::SendOsdCmd(T const &bco, void const *payload, UInt payloadSize)
+     {
+         return SendOsdCmd(&bco, sizeof(T), payload, payloadSize);
+     }
+--- a/HdTrueColorOsd.c	2022-06-06 07:58:30.000000000 +0200
++++ b/HdTrueColorOsd.c	2026-12-27 01:30:57.431244211 +0100
+@@ -63,8 +63,9 @@
+         /*osdChannel_(Hd::HdCommChannel::Instance().bsc_osd),*/
+         dirty_(false)
+     {
+-        hdCachedFonts_ = HdCommChannel::hda->osd_cached_fonts;
+-        cachedImages_ = HdCommChannel::hda->osd_cached_images;
++        hdCachedFonts_ = NULL;
++        cachedImages_ = NULL;
++        HdCommChannel::RegisterOsdRecoverCallback(&HdTrueColorOsd::OnCardRecovered);
+         
+ #if 0
+         //TB: mark all images as dirty as they are not cached at startup
+@@ -146,18 +147,18 @@
+         }
+ #endif
+ 
+-        // Search cache for font.
+         for (int n = 0; n < HDOSD_MAX_CACHED_FONTS; ++n)
+         {
+-            if (!hdCachedFonts_[n])
+-            {
+-                cachedFonts_[n] = 0;
++            int cached = 0;
++            if (HdCommChannel::IsCardHealthy()) {
++                HdCommChannel::ShmReadGuard guard;
++                if (HdCommChannel::hda)
++                    cached = HdCommChannel::hda->osd_cached_fonts[n];
+             }
++            if (!cached)
++                cachedFonts_[n] = 0;
+             if (&font == cachedFonts_[n])
+-            {
+-                // Cache hit, return index.
+                 return n;
+-            }
+         }
+         
+         int const fontHeight = font.Height();
+@@ -267,11 +268,14 @@
+     {
+         DEBUG_RB_OSD("HdTrueColorOsd: CacheImage()\n");
+ 
+-        if (cachedImages_[imageId] && !imageDirty_[imageId])
+-        {
+-            // Already cached.
+-            return;
++        int imgCached = 0;
++        if (HdCommChannel::IsCardHealthy()) {
++            HdCommChannel::ShmReadGuard guard;
++            if (HdCommChannel::hda)
++                imgCached = HdCommChannel::hda->osd_cached_images[imageId];
+         }
++        if (imgCached && !imageDirty_[imageId])
++            return;
+ 
+         // Not cached, load it.
+         std::string const &path = imagePaths_[imageId];
+@@ -427,8 +431,10 @@
+ 
+ //        ::hd_channel_write_finish(osdChannel_, bufferSize);
+ 
+-        // Send the palette indexes.
+-        SendOsdCmd(bco, sizeof(hdcmd_osd_palette_t) + payloadSize);
++        if (!SendOsdCmd(bco, sizeof(hdcmd_osd_palette_t) + payloadSize)) {
++            free(buffer);
++            return;
++        }
+ 
+ //        hdcmd_osd_draw8_t bco2 = {blend ? HDCMD_OSD_DRAW8_OVERLAY : HDCMD_OSD_DRAW8, Left() + x, Top() + y, bitmap.Width(), bitmap.Height()};
+ //        SendOsdCmd(&bco2, sizeof(hdcmd_osd_draw8_t), bitmap.Data(0, 0), bitmap.Width() * bitmap.Height());
+@@ -447,7 +453,8 @@
+         while (maxheight)
+         {
+             bco2 = {blend ? HDCMD_OSD_DRAW8_OVERLAY : HDCMD_OSD_DRAW8, Left() + x, Top() + y + height, bitmap.Width(), maxheight};
+-            SendOsdCmd(&bco2, sizeof(hdcmd_osd_draw8_t), bitmap.Data(0, height), bitmap.Width() * maxheight);
++            if (!SendOsdCmd(&bco2, sizeof(hdcmd_osd_draw8_t), bitmap.Data(0, height), bitmap.Width() * maxheight))
++                break;
+ //esyslog("bitmap %x %x %x %x\n",bitmap.Data(0, 0),bitmap.Data(0, 1),bitmap.Data(0, 2),bitmap.Data(0,3));
+             if (bitmap.Height() == maxheight )
+                 break;
+@@ -869,28 +876,22 @@
+         if (dirty_)
+         {
+             static int flushCount = 1;
+-
+-            //DrawBitmap32(/*old_x, old_y*/ 0,0 /*bitmaps[0]->X0(), bitmaps[0]->Y0()*/, *bitmaps[0], old_colorFg, old_colorBg, false, false);
+-            // not working HD_MAX_DGRAM_SIZE 414744 > 16384 DrawBitmap32(0, 0, *bitmaps[0], 0, 0, false, false, 720, 576); // TODO replace hardcoded w/h
+-
+             hdcmd_osd_flush const bco = {HDCMD_OSD_FLUSH, flushCount};
+-
+-            SendOsdCmd(bco);
++            bool sent = SendOsdCmd(bco);
+             dirty_ = false;
+ 
+-#if 1
+-            int loop = 100;
+-            int osdFlushCount;
+-            do
+-            {
+-                ::usleep(10*1000);
+-                osdFlushCount = HdCommChannel::hda->osd_flush_count;
++            if (sent && HdCommChannel::IsCardHealthy() && !HdCommChannel::IsShuttingDown()) {
++                int loop = 3;
++                int osdFlushCount = 0;
++                do {
++                    ::usleep(10 * 1000);
++                    if (!HdCommChannel::IsCardHealthy() || HdCommChannel::IsShuttingDown())
++                        break;
++                    HdCommChannel::ShmReadGuard guard;
++                    osdFlushCount = HdCommChannel::hda ? HdCommChannel::hda->osd_flush_count : flushCount;
++                } while (--loop && flushCount != osdFlushCount);
+             }
+-            while (--loop && flushCount != osdFlushCount /*&& flushCount != osdFlushCount + 1*/);
+-
+-            ++ flushCount;
+-#endif
+-
++            ++flushCount;
+         }
+     }
+ 
+@@ -1131,13 +1132,20 @@
+ 
+     //--------------------------------------------------------------------------------------------------------------
+ 
+-    void HdTrueColorOsd::SendOsdCmd(void const *bco, UInt bcoSize, void const *payload, UInt payloadSize)
++    void HdTrueColorOsd::OnCardRecovered()
++    {
++        ClearFontCache();
++        for (int i = 0; i <= MaxImageId; ++i)
++            imageDirty_[i] = true;
++    }
++
++    bool HdTrueColorOsd::SendOsdCmd(void const *bco, UInt bcoSize, void const *payload, UInt payloadSize)
+     {
+         static char buffer[HD_MAX_DGRAM_SIZE];
+ 
+-        if(bcoSize + payloadSize > HD_MAX_DGRAM_SIZE){
++        if (bcoSize + payloadSize > HD_MAX_DGRAM_SIZE) {
+             esyslog_rb("SendOsdCmd exceed HD_MAX_DGRAM_SIZE %d > %d\n", bcoSize + payloadSize, HD_MAX_DGRAM_SIZE);
+-            return;
++            return false;
+         }
+ #if 0
+         int bufferSize = 0;
+@@ -1157,8 +1165,8 @@
+         //::hd_channel_write_finish(osdChannel_, bufferSize);
+ 
+         hd_packet_es_data_t packet;
+-        //printf("sendpacket!\n");
+-        HdCommChannel::chOsd.SendPacket(HD_PACKET_OSD, packet, (Reel::Byte*)(void*)buffer, bcoSize + payloadSize);
++        memset(&packet, 0, sizeof(packet));
++        return HdCommChannel::chOsd.SendPacket(HD_PACKET_OSD, packet, (Reel::Byte *)(void *)buffer, bcoSize + payloadSize);
+     }
+ 
+     //--------------------------------------------------------------------------------------------------------------
+--- a/HdTrueColorOsd.h	2022-06-06 07:58:30.000000000 +0200
++++ b/HdTrueColorOsd.h	2026-12-27 01:30:57.431244211 +0100
+@@ -121,6 +121,7 @@
+         /* override */ void SetImagePath(UInt imageId, char const *path);
+ 
+         /* override */ cPixmap *CreatePixmap(int Layer, const cRect &ViewPort, const cRect &DrawPort = cRect::Null);
++        static void OnCardRecovered();
+ 
+     private:
+         // No assigning or copying
+@@ -136,9 +137,9 @@
+                          int                &width,
+                          int                &height);
+         bool SendImage(UInt imageId, char const *path);
+-        void SendOsdCmd(void const *bco, UInt bcoSize, void const *payload = 0, UInt payloadSize = 0);
++        bool SendOsdCmd(void const *bco, UInt bcoSize, void const *payload = 0, UInt payloadSize = 0);
+         template<typename T>
+-        void SendOsdCmd(T const &bco, void const *payload = 0, UInt payloadSize = 0);
++        bool SendOsdCmd(T const &bco, void const *payload = 0, UInt payloadSize = 0);
+ 
+ #define MAXOSDAREAS 16
+ 
+@@ -162,7 +163,7 @@
+     };
+ 
+     template<typename T>
+-    inline void HdTrueColorOsd::SendOsdCmd(T const &bco, void const *payload, UInt payloadSize)
++    inline bool HdTrueColorOsd::SendOsdCmd(T const &bco, void const *payload, UInt payloadSize)
+     {
+         return SendOsdCmd(&bco, sizeof(T), payload, payloadSize);
+     }
+--- a/ReelBoxMenu.c	2022-06-06 07:58:30.000000000 +0200
++++ b/ReelBoxMenu.c	2026-12-27 01:30:57.443244193 +0100
+@@ -629,16 +629,23 @@
+         //printf (" \033[0;44m  HDext Stat: unchanged  \033[0m\n");
+         if (RBSetup.usehdext == 1)
+         {
+-            Reel::HdCommChannel::hda->player[0].pts_shift     = 10 * RBSetup.delay_stereo;
+-            Reel::HdCommChannel::hda->player[0].ac3_pts_shift = 10 * RBSetup.delay_ac3;
+-            Reel::HdCommChannel::SetPicture(&RBSetup);
++            if (Reel::HdCommChannel::IsCardHealthy())
++            {
++                Reel::HdCommChannel::ShmReadGuard guard;
++                if (Reel::HdCommChannel::hda)
++                {
++                    Reel::HdCommChannel::hda->player[0].pts_shift     = 10 * RBSetup.delay_stereo;
++                    Reel::HdCommChannel::hda->player[0].ac3_pts_shift = 10 * RBSetup.delay_ac3;
++                    __sync_synchronize();
++                }
++            }
++            Reel::HdCommChannel::SetPicture(&RBSetup, true);
+             Reel::HdCommChannel::SetVideomode();
+         }
+         else
+         {
+             Reel::Bsp::BspCommChannel::SetVideomode();
+         }
+-        sleep(4);
+         //printf("==> REFRESH SCREEN\n");
+         Display(); // Refresh screen
+     }
+--- a/hdchannel.c	2026-12-27 01:30:57.411244241 +0100
++++ b/hdchannel.c	2026-12-27 01:30:57.435244205 +0100
+@@ -1,21 +1 @@
+-#define hd_channel_free_areas hd_channel_free_areas_upstream_buggy
+-#include "hdchannel/hdchannel.c"
+-#undef hd_channel_free_areas
+-
+-/* Upstream casts control_area instead of control_area->mapped, corrupting hdshm_area_t. */
+-void hd_channel_free_areas_fixed(hd_channel_t *handle)
+-{
+-    if (!handle)
+-        return;
+-    if (handle->control_area && handle->control_area->mapped) {
+-        hd_channel_control_t *bcc = (hd_channel_control_t *)handle->control_area->mapped;
+-        if (handle->creator)
+-            bcc->state = 0;
+-    }
+-    hd_free_area(handle->control_area);
+-    handle->control_area = NULL;
+-    if (handle->data_area[0]) {
+-        hd_free_area(handle->data_area[0]);
+-        handle->data_area[0] = NULL;
+-    }
+-}
++#include "hdchannel_safe.c"
+--- a/reelbox.c	2026-12-27 01:30:57.411244241 +0100
++++ b/reelbox.c	2026-12-27 01:32:56.379063522 +0100
+@@ -176,10 +176,16 @@
+             };
+             dsyslog_rb("HDE selected and HdCommChannel::Init was successful\n");
+             Reel::HdCommChannel::SetVideomode();
+-            Reel::HdCommChannel::SetPicture(&RBSetup);
++            Reel::HdCommChannel::SetPicture(&RBSetup, true);
+             Reel::HdCommChannel::SetHWControl(&RBSetup);
+-            Reel::HdCommChannel::hda->plane[2].enable=1; // avoid init race
+-            Reel::HdCommChannel::hda->plane[2].alpha=255;
++            {
++                HdCommChannel::ShmReadGuard guard;
++                if (Reel::HdCommChannel::hda) {
++                    Reel::HdCommChannel::hda->plane[2].enable = 1;
++                    Reel::HdCommChannel::hda->plane[2].alpha = 255;
++                    __sync_synchronize();
++                }
++            }
+ //	        Reel::HdCommChannel::hda->plane[2].mode=15;
+ //	        Reel::HdCommChannel::hda->plane[2].w=1920;
+ //  	    Reel::HdCommChannel::hda->plane[2].h=1080;
+@@ -267,14 +273,18 @@
+ 
+     bool Plugin::Start() NO_THROW
+     {
++        if (RBSetup.usehdext)
++            HdCommChannel::StartWatchdog();
+         return true;
+     }
+ 
+     void Plugin::Stop() NO_THROW
+     {
+-        /* Keep HDA/channels mapped until ~Plugin(), after VDR destroys OSD and ReelBoxDevice. */
+-        if (!RBSetup.usehdext)
+-        {
++        /* Stop watchdog and unblock all card paths immediately; unmap in ~Plugin() after OSD/Device teardown. */
++        if (RBSetup.usehdext) {
++            HdCommChannel::RequestShutdown();
++            HdCommChannel::StopWatchdog();
++        } else {
+             Bsp::BspCommChannel::Destroy();
+         }
+     }
+@@ -329,9 +339,13 @@
+         }
+         else if (strcmp(Id, "ToggleVideoOutput") == 0)
+         {
+-            if (RBSetup.usehdext) {
+-                Reel::HdCommChannel::hda->hdp_enable = *(int*)Data;
+-                Reel::HdCommChannel::hda->hd_shutdown = !(*(int*)Data);
++            if (RBSetup.usehdext && Data && HdCommChannel::IsCardHealthy()) {
++                HdCommChannel::ShmReadGuard guard;
++                if (Reel::HdCommChannel::hda) {
++                    Reel::HdCommChannel::hda->hd_shutdown = 0;
++                    Reel::HdCommChannel::hda->hdp_enable = *(int*)Data ? 1 : 0;
++                    __sync_synchronize();
++                }
+             }
+             return true;
+         }
+@@ -476,16 +490,61 @@
+         if (strcasecmp(Command, "REINIT") == 0)
+         {
+             if (RBSetup.usehdext == 1)
+-            {
+                 Reel::HdCommChannel::SetVideomode();
+-            }
+             else
+-            {
+                 Reel::Bsp::BspCommChannel::SetVideomode();
+-            }
+-
+             return cString("video settings updated");
+         }
++        if (strcasecmp(Command, "STATUS") == 0)
++        {
++            int st = 0;
++            unsigned stalls = 0, recs = 0, rReq = 0, rDone = 0;
++            int rRc = 0;
++            char stage[32] = {0};
++            HdCommChannel::GetWatchdogStats(st, stalls, recs, stage, sizeof(stage));
++            HdCommChannel::GetManualResetStatus(rReq, rDone, rRc);
++            const char *stName = (st == HdCommChannel::CARD_HEALTHY)    ? "healthy"
++                               : (st == HdCommChannel::CARD_STALLED)    ? "stalled"
++                               : (st == HdCommChannel::CARD_RECOVERING) ? "recovering"
++                               : "failed";
++            int hdc = 0, hdp = 0, pts = 0, stc = 0, rp = -1, wp = -1;
++            if (st != HdCommChannel::CARD_RECOVERING && st != HdCommChannel::CARD_FAILED) {
++                HdCommChannel::ShmTryReadGuard guard;
++                if (guard.Locked()) {
++                    if (HdCommChannel::hda) {
++                        hdc = HdCommChannel::hda->hdc_running;
++                        hdp = HdCommChannel::hda->hdp_running;
++                        pts = HdCommChannel::hda->player[0].hde_last_pts;
++                        stc = HdCommChannel::hda->player[0].hde_stc;
++                    }
++                    if (HdCommChannel::chStream1.ch_ &&
++                        HdCommChannel::chStream1.ch_->control_area &&
++                        HdCommChannel::chStream1.ch_->control_area->mapped) {
++                        volatile hd_channel_control_t *q =
++                            (volatile hd_channel_control_t *)HdCommChannel::chStream1.ch_->control_area->mapped;
++                        rp = q->read_entry;
++                        wp = q->write_entry;
++                    }
++                }
++            }
++            return cString::sprintf("state=%s stalls=%u recoveries=%u stage=%s hdc=%d hdp=%d pts=%d stc=%d stream_rw=%d/%d reset_id=%u reset_done=%u reset_rc=%d",
++                                    stName, stalls, recs, stage, hdc, hdp, pts, stc, rp, wp,
++                                    rReq, rDone, rRc);
++        }
++        if (strcasecmp(Command, "RESET") == 0)
++        {
++            const char *st = (Option && *Option) ? Option : "auto";
++            while (*st == ' ' || *st == '\t') st++;
++            if (strcmp(st, "auto") != 0 && strcmp(st, "full") != 0 &&
++                strcmp(st, "player") != 0 && strcmp(st, "ccb") != 0 &&
++                strcmp(st, "sysfs") != 0 && strcmp(st, "pm") != 0 &&
++                strcmp(st, "sbr") != 0 && strcmp(st, "rescan") != 0) {
++                ReplyCode = 501;
++                return cString("invalid reset stage (auto|full|player|ccb|sysfs|pm|sbr|rescan)");
++            }
++            unsigned id = HdCommChannel::RequestManualReset(st);
++            return cString::sprintf("reset queued id=%u stage=%s", id, st);
++        }
+         return NULL;
+     }
+ }

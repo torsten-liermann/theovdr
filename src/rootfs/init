@@ -1,0 +1,317 @@
+#!/bin/sh
+# ReelBox Avantgarde II – RAM-Netzstart (VDR 2.8.4, Platte strikt nur lesend)
+# Keine festen MAC-Adressen, Mainboard-, PCI-Slot- oder Plattennummern.
+export PATH=/bin:/sbin:/usr/sbin:/usr/bin
+export HOME=/root
+export TZ="CET-1CEST,M3.5.0/2,M10.5.0/3"
+export LANG="de_DE.UTF-8"
+export LC_ALL="de_DE.UTF-8"
+export LOCPATH="/usr/lib/locale"
+export GCONV_PATH="/usr/lib/gconv"
+export FONTCONFIG_FILE="/etc/fonts.conf"
+
+set -u
+
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t tmpfs -o mode=0755,size=128m tmpfs /run
+mount -t tmpfs -o mode=1777,size=64m tmpfs /tmp
+mkdir -p /run/log /run/vdr/cfg /run/vdr/cache /run/vdr/video /run/vdr-vtx /run/avgpanel /run/net /run/stillstand \
+         /run/boot-ro /run/boot-commit /run/empty /run/archiv-378-ro/video /run/archiv-378-ro/plan /aufnahme
+mount -t tmpfs -o mode=0755,size=8m tmpfs /run/log
+mount -t tmpfs -o mode=0755,size=20m tmpfs /run/vdr-vtx
+chmod 0755 / /etc
+chmod 0700 /root
+echo 15 >/proc/sys/kernel/panic
+
+VM=0
+sys_vendor=""
+if [ -r /sys/class/dmi/id/sys_vendor ]; then
+    sys_vendor=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)
+fi
+case "$sys_vendor" in
+    QEMU|AVG2LAB) VM=1 ;;
+esac
+
+write_run() {
+    dst="$1"
+    val="$2"
+    if ! printf '%s\n' "$val" >"${dst}.tmp.$$" || ! mv -f "${dst}.tmp.$$" "$dst"; then
+        rm -f "${dst}.tmp.$$" 2>/dev/null || :
+        printf 'FEHLER: Schreiben nach %s fehlgeschlagen (ENOSPC?)\n' "$dst" >/dev/console 2>/dev/null || :
+        if [ "$VM" = "1" ] && [ -c /dev/ttyS0 ]; then
+            printf 'FEHLER: Schreiben nach %s fehlgeschlagen\r\n' "$dst" >/dev/ttyS0 2>/dev/null || :
+        fi
+        return 1
+    fi
+    return 0
+}
+
+trim_boot_log() {
+    if [ -f /run/log/boot.log ]; then
+        sz=$(stat -c %s /run/log/boot.log 2>/dev/null || echo 0)
+        if [ "$sz" -gt 262144 ]; then
+            tail -c 131072 /run/log/boot.log >/run/log/boot.log.tmp 2>/dev/null && \
+                mv -f /run/log/boot.log.tmp /run/log/boot.log 2>/dev/null || :
+        fi
+    fi
+}
+
+beat() {
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+    write_run /run/init.beat "$up" || :
+}
+
+stamp() {
+    beat
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+    msg="[$up] $*"
+    printf '%s\n' "$msg"
+    if [ "$VM" = "1" ] && [ -c /dev/ttyS0 ]; then
+        printf '%s\r\n' "$msg" >/dev/ttyS0 2>/dev/null || :
+    fi
+    trim_boot_log
+    printf '%s\n' "$msg" >>/run/log/boot.log 2>/dev/null || :
+    logger -t init "$msg" 2>/dev/null || :
+}
+
+wait_with_beat() {
+    wpid=$1
+    while kill -0 "$wpid" 2>/dev/null; do
+        [ "$(awk '{print $3}' "/proc/$wpid/stat" 2>/dev/null)" = "Z" ] && break
+        beat
+        usleep 500000 2>/dev/null || sleep 0.5 2>/dev/null || sleep 1
+    done
+    wait "$wpid" 2>/dev/null
+    return $?
+}
+
+syslogd -C512 -S
+klogd
+[ -r /etc/produkt.env ] && . /etc/produkt.env
+BUILD_KIND=$(cat /etc/avg.variant 2>/dev/null || echo "std")
+stamp "${PRODUKT_NAME_VERSION:-VDR} ($BUILD_KIND) gestartet – Kernel $(uname -r) panic=$(cat /proc/sys/kernel/panic 2>/dev/null || echo ?)"
+hostname reelbox
+ip link set lo up
+
+[ -x /usr/bin/avg-hw-detect ] && /usr/bin/avg-hw-detect || :
+
+# Hardwarewächter (sp5100_tco / iTCO_wdt, Rückfall softdog) + Totmannschaltung sofort starten
+insmod /modules/watchdog.ko 2>/dev/null || :
+insmod /modules/sp5100_tco.ko 2>/dev/null || :
+insmod /modules/iTCO_vendor_support.ko 2>/dev/null || :
+insmod /modules/iTCO_wdt.ko 2>/dev/null || :
+usleep 100000 2>/dev/null || sleep 0.1
+wdt_note=""
+if [ ! -c /dev/watchdog ] && [ ! -c /dev/watchdog0 ]; then
+    insmod /modules/softdog.ko 2>/dev/null || :
+    usleep 100000 2>/dev/null || sleep 0.1
+    if dmesg 2>/dev/null | grep -qE 'sp5100-tco.*(Failed to reserve MMIO|error -16)'; then
+        wdt_note=" (SB600/sp5100_tco -16: MMIO belegt/Alternativ-MMIO unbelegt -> Software Watchdog)"
+    fi
+fi
+wdt_id=$(cat /sys/class/watchdog/watchdog0/identity 2>/dev/null || echo "keiner")
+setsid /usr/bin/avg-watchdog >/run/log/watchdog.log 2>&1 </dev/null &
+echo $! >/run/watchdog.pid
+stamp "Totmannschaltung & Waechter gestartet (PID=$!, Treiber=$wdt_id)$wdt_note"
+
+/bin/sh /panic.sh arm >/dev/null 2>&1 && stamp "Panikschutz aktiv (panic=15, ramoops)" || stamp "Panikschutz aktiv (panic=$(cat /proc/sys/kernel/panic 2>/dev/null || echo ?), ramoops nicht reserviert)"
+
+mod_ok=0
+while read -r m; do
+    [ -n "$m" ] || continue
+    case "$m" in \#*) continue ;; esac
+    beat
+    insmod "/modules/$m" 2>/dev/null && mod_ok=$((mod_ok + 1)) || :
+done </etc/modules
+stamp "Kernelmodule geladen ($mod_ok)"
+
+# RAM-Rueckfall-Ordner fuer Flugschreiber strikt auf 32 MiB begrenzen
+# (im Dauerbetrieb auf Platte gehen Mitschnitte nach /aufnahme/vdr/protokoll/stillstand)
+mount -t tmpfs -o "size=32m,mode=0755" tmpfs /run/stillstand
+
+# Plattenerkennung, Schreibschutz, PAIR.ID-Pruefung & synchrone Archivanbindung (R1-R3)
+/usr/bin/avg-disk-prepare &
+wait_with_beat "$!" || :
+
+[ -x /etc/pre-vdr.sh ] && /etc/pre-vdr.sh
+
+# Frontblende & IR-Dienst starten (ttyS1 auf KT690/AVG II, ttyS2 auf 986LCD-M/ältere AVG)
+panel_dev=$(cat /run/panel.dev 2>/dev/null || cat /run/hw.panel_dev 2>/dev/null || echo "/dev/ttyS1")
+/usr/bin/avgpanel --device "$panel_dev" --run-dir /run/avgpanel >/run/log/avgpanel.log 2>&1 &
+stamp "avgpanel gestartet (PID=$!, Geraet=$panel_dev)"
+
+i=0
+while [ "$i" -lt 30 ]; do
+    beat
+    [ -S /run/avgpanel/lircd ] && [ -r /run/avgpanel/wakeup.reason ] && break
+    usleep 50000 2>/dev/null || sleep 0.05
+    i=$((i + 1))
+done
+
+# Hardwareuhr & Zeitkonfiguration genau einmal beim Systemstart
+VDR_CFG_DIR="$(cat /run/vdr.cfg_dir 2>/dev/null || echo /run/vdr/cfg)" /usr/bin/avg-timesync || :
+
+if [ "$BUILD_KIND" = "std-release" ] || [ "$BUILD_KIND" = "std-public" ]; then
+    stamp "Weitergabe-Abbild aktiv (kein Entwicklerzugang enthalten)"
+fi
+
+# Betriebsart "Nur Netzwerk" pruefen (avg.network_only=1 oder netzmodus=network-only)
+NET_ONLY=0
+if grep -qw 'avg\.network_only=1' /proc/cmdline 2>/dev/null; then
+    NET_ONLY=1
+else
+    cfg_mode_dir=$(cat /run/vdr.cfg_dir 2>/dev/null || echo "/run/vdr/cfg")
+    if [ -r "$cfg_mode_dir/netzmodus" ] && [ "$(tr -d '\r\n ' <"$cfg_mode_dir/netzmodus")" = "network-only" ]; then
+        NET_ONLY=1
+    fi
+fi
+printf '%s\n' "$NET_ONLY" >/run/avg.network_only
+
+# Parallel: eHD-Start (falls reale PCI-Karte 1905:8100 vorhanden, kein Mock und nicht 'Nur Netzwerk')
+# /run/ehd.booting wird vor dem Hintergrundstart gesetzt, damit VDR parallel starten kann
+# ohne BAR1 waehrend des Firmware-Uploads zu beruehren; das reelbox-Plugin haengt die Karte
+# automatisch an, sobald ehd-ctl boot fertig ist und /run/ehd.booting entfernt.
+if [ "$NET_ONLY" = "1" ]; then
+    stamp "Betriebsart 'Nur Netzwerk': HD-Karte bleibt aus, alle Tuner fuer Netzwerk & Aufnahmen frei"
+elif [ ! -r /run/mock_ehd.env ]; then
+    has_ehd=0
+    for d in /sys/bus/pci/devices/*; do
+        [ -r "$d/vendor" ] && [ -r "$d/device" ] || continue
+        if [ "$(cat "$d/vendor" 2>/dev/null)" = "0x1905" ] && [ "$(cat "$d/device" 2>/dev/null)" = "0x8100" ]; then
+            has_ehd=1; break
+        fi
+    done
+    if [ "$has_ehd" = "1" ] && [ -s /fw/karte.bin ]; then
+        ehd_fw="/fw/karte.bin"
+        if grep -qw 'avg\.ehd_diag=1' /proc/cmdline 2>/dev/null || [ -f /run/ehd.diag ]; then
+            if [ -r /run/karte-diag.bin ]; then
+                ehd_fw="/run/karte-diag.bin"
+            elif [ -r /fw/karte-diag.bin ]; then
+                ehd_fw="/fw/karte-diag.bin"
+            fi
+        fi
+        : >/run/ehd.booting
+        (
+            trap 'rm -f /run/ehd.booting' EXIT
+            stamp "Starte eHD parallel zu VDR (720p50 HDMI PCM, FW=$ehd_fw, Frontlicht als Lebenszeichen) ..."
+            if timeout -k 3 45 /usr/bin/ehd-ctl boot "$ehd_fw" >/run/log/ehd.log 2>&1; then
+                stamp "eHD bereit (720p50)"
+            else
+                printf '1\n' >/run/avg.ehd_absent
+                stamp "Warnung: eHD-Start fehlgeschlagen – Web-App & Netzwerkbetrieb laufen weiter (siehe /run/log/ehd.log)"
+            fi
+        ) &
+    else
+        printf '1\n' >/run/avg.ehd_absent
+        stamp "Keine PCI-eHD (1905:8100) oder keine lokale /fw/karte.bin – Netzwerkbetrieb & Web-App laufen weiter"
+    fi
+fi
+
+/usr/bin/net-setup || stamp "Warnung: net-setup mit Hinweis beendet"
+
+# VDR-Supervisor sofort parallel zur eHD starten (Fernsehen/NetCeiver/EPG/Web vor Archivimport)
+stamp "Starte VDR-Supervisor (vdr-run)"
+/usr/bin/vdr-run &
+vdr_sup_pid=$!
+
+nas_pid=""
+if [ -x /usr/bin/avgphone-nas ]; then
+    /usr/bin/avgphone-nas &
+    nas_pid=$!
+    echo "$nas_pid" >/run/avgphone-nas.pid
+    stamp "NAS-Helfer vorbereitet (avgphone-nas, PID=$nas_pid, wartet auf VDR)"
+fi
+web_sup_pid=""
+if [ -x /usr/bin/avgphone-run ]; then
+    /usr/bin/avgphone-run &
+    web_sup_pid=$!
+    echo "$web_sup_pid" >/run/avgphone-run.pid
+    stamp "Web-App-Supervisor vorbereitet (avgphone-run, PID=$web_sup_pid, wartet auf VDR)"
+fi
+
+# Sonderfall: Hintergrund-e2fsck hoechstens einmal je Start (wirkt ab naechstem Start, kein VDR-Neustart!)
+if [ -r /run/archive.needs_bg_fsck ] && [ "$(cat /run/archive.needs_bg_fsck)" = "1" ]; then
+    /usr/bin/avg-archive-repair >/run/log/archive-repair.log 2>&1 &
+fi
+
+# Gesundheitspruefung & Boot-Bestaetigung (paralleler eHD-Start) im Hintergrund
+/usr/bin/avg-boot-confirm >/run/log/boot-confirm.log 2>&1 &
+
+# Speicherplatz- und Datentraeger-Hinweise am Fernseher (SVDRP MESG) im Hintergrund
+/usr/bin/avg-space-watch >/run/log/space-watch.log 2>&1 &
+
+if [ -x /etc/post-boot.sh ]; then
+    (
+        /etc/post-boot.sh
+        rc=$?
+        write_run /run/vdr.shutdown "lab" || :
+        kill -TERM "$vdr_sup_pid" ${web_sup_pid:+"$web_sup_pid"} ${nas_pid:+"$nas_pid"} 2>/dev/null || :
+        sleep 1
+        sync
+        for m in /aufnahme/vdr-video/NAS /run/vdr/video/NAS /run/archiv-378-ro/plan /run/archiv-378-ro/video; do
+            if grep -q " $m " /proc/mounts 2>/dev/null; then
+                umount "$m" 2>/dev/null || :
+            fi
+        done
+        if grep -q ' /aufnahme ' /proc/mounts 2>/dev/null; then
+            umount /aufnahme 2>/dev/null || mount -o remount,ro /aufnahme 2>/dev/null || :
+        fi
+        sync
+        poweroff -f
+        exit "$rc"
+    ) &
+fi
+
+is_zombie() {
+    IFS= read -r _ps <"/proc/$1/stat" 2>/dev/null || return 1
+    _ps=${_ps##*) }
+    case "$_ps" in Z*) return 0 ;; esac
+    return 1
+}
+
+# PID 1 hält Herzschlag für avg-watchdog aktuell und startet fehlende Dienste neu
+while :; do
+    beat
+    if [ ! -f /run/vdr.shutdown ]; then
+        if [ ! -f /run/vdr/vdr.stopped ]; then
+            sup_up=0
+            if kill -0 "$vdr_sup_pid" 2>/dev/null && ! is_zombie "$vdr_sup_pid"; then
+                sup_up=1
+            fi
+            if [ "$sup_up" = "0" ] && ! /usr/bin/avg-lock --is-locked /run/vdr/vdr-run.lock; then
+                wait "$vdr_sup_pid" 2>/dev/null || :
+                if [ ! -f /run/vdr.shutdown ] && [ ! -f /run/vdr/vdr.stopped ]; then
+                    stamp "VDR-Supervisor fehlt – starte vdr-run neu"
+                    /usr/bin/vdr-run &
+                    vdr_sup_pid=$!
+                fi
+            fi
+        fi
+        if [ -n "$web_sup_pid" ]; then
+            if ! kill -0 "$web_sup_pid" 2>/dev/null || is_zombie "$web_sup_pid"; then
+                wait "$web_sup_pid" 2>/dev/null || :
+                if [ ! -f /run/vdr.shutdown ] && [ -x /usr/bin/avgphone-run ]; then
+                    stamp "Web-App-Supervisor fehlt – starte avgphone-run neu"
+                    /usr/bin/avgphone-run &
+                    web_sup_pid=$!
+                    echo "$web_sup_pid" >/run/avgphone-run.pid
+                fi
+            fi
+        fi
+        if [ -n "$nas_pid" ]; then
+            if ! kill -0 "$nas_pid" 2>/dev/null || is_zombie "$nas_pid"; then
+                wait "$nas_pid" 2>/dev/null || :
+                if [ ! -f /run/vdr.shutdown ] && [ -x /usr/bin/avgphone-nas ]; then
+                    stamp "NAS-Helfer fehlt – starte avgphone-nas neu"
+                    /usr/bin/avgphone-nas &
+                    nas_pid=$!
+                    echo "$nas_pid" >/run/avgphone-nas.pid
+                fi
+            fi
+        fi
+    fi
+    sleep 2
+done

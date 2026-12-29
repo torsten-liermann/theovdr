@@ -1,0 +1,12 @@
+diff -ruN sd-orig/server/po/de_DE.po sd-new/server/po/de_DE.po
+--- a/server/po/de_DE.po	2026-12-24 03:47:38.239614647 +0100
++++ b/server/po/de_DE.po	2026-12-26 23:59:31.267262132 +0100
+@@ -20,7 +20,7 @@
+ msgstr "Streamen im Gange"
+ 
+ msgid "Streamdev Connections"
+-msgstr "StreamDev-Verbindungen"
++msgstr "Netzwerk-Streaming"
+ 
+ msgid "Disconnect"
+ msgstr "Trennen"

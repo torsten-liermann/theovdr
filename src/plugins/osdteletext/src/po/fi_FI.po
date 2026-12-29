@@ -1,0 +1,296 @@
+# VDR plugin language source file.
+# Copyright (C) 2007 Klaus Schmidinger <Klaus.Schmidinger@tvdr.de>
+# This file is distributed under the same license as the VDR package.
+# Rolf Ahrenberg <rahrenbe@cc.hut.fi>, 2003
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: VDR 1.5.7\n"
+"Report-Msgid-Bugs-To: <see README>\n"
+"POT-Creation-Date: 2021-12-11 18:04+0100\n"
+"PO-Revision-Date: 2008-05-04 15:33+0200\n"
+"Last-Translator: Rolf Ahrenberg <rahrenbe@cc.hut.fi>\n"
+"Language-Team: Finnish <vdr@linuxtv.org>\n"
+"Language: fi\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Switch to"
+msgstr ""
+
+msgid "Channel"
+msgstr ""
+
+msgid "without"
+msgstr ""
+
+msgid "Teletext"
+msgstr "Teksti-TV"
+
+msgid "live"
+msgstr ""
+
+msgid "Switch back to live"
+msgstr ""
+
+msgid "Tuner available"
+msgstr ""
+
+msgid "display current pages"
+msgstr ""
+
+msgid "Tuner busy"
+msgstr ""
+
+msgid "display cached pages"
+msgstr ""
+
+msgid "cached"
+msgstr ""
+
+msgid "Channel Tuning Successful"
+msgstr ""
+
+msgid "Channel Tuning Not Successful"
+msgstr ""
+
+msgid "No Free Tuner Found - Use Cache Only"
+msgstr ""
+
+msgid "*** Config mode is not supported in 24-line mode ***"
+msgstr ""
+
+msgid "Hotkey level change is not supported in 24-line mode"
+msgstr ""
+
+msgid "Hotkey levels are disabled"
+msgstr ""
+
+msgid "Hotkey levels are not active"
+msgstr ""
+
+msgid "OSD presets are disabled"
+msgstr ""
+
+msgid "OSD presets are not active"
+msgstr ""
+
+msgid "Channel (press OK): "
+msgstr "Kanava (paina OK):"
+
+msgid "Channels"
+msgstr ""
+
+msgid "with"
+msgstr ""
+
+msgid "Page"
+msgstr "Sivua"
+
+msgid "in cache"
+msgstr ""
+
+msgid "not found"
+msgstr "ei löydy"
+
+msgid "please wait"
+msgstr ""
+
+msgid "Displays teletext on the OSD"
+msgstr "Teksti-TV (OSD)"
+
+msgid "Zoom"
+msgstr "Suurenna"
+
+msgid "Half page"
+msgstr "Puolikas sivu"
+
+msgid "Change channel"
+msgstr "Vaihda kanavaa"
+
+msgid "Switch background"
+msgstr "Vaihda tausta"
+
+msgid "Config"
+msgstr ""
+
+msgid "Footer Line"
+msgstr ""
+
+msgid "Answer"
+msgstr ""
+
+msgid "Pause"
+msgstr ""
+
+msgid "Hotkey Level+"
+msgstr ""
+
+msgid "Hotkey Level-"
+msgstr ""
+
+msgid "OSD Preset+"
+msgstr ""
+
+msgid "OSD Preset-"
+msgstr ""
+
+msgid "Jump to..."
+msgstr "Siirry sivulle..."
+
+msgid "Latin 1"
+msgstr "Latin 1"
+
+msgid "Latin 2"
+msgstr "Latin 2"
+
+msgid "Latin 3"
+msgstr "Latin 3"
+
+msgid "Latin 4"
+msgstr "Latin 4"
+
+msgid "Cyrillic"
+msgstr "kyrillinen"
+
+msgid "Reserved"
+msgstr "varattu"
+
+msgid "Greek"
+msgstr "kreikka"
+
+msgid "Arabic"
+msgstr "arabia"
+
+msgid "Hebrew"
+msgstr "hebrea"
+
+msgid "Hotkeys"
+msgstr ""
+
+msgid "None"
+msgstr ""
+
+msgid "Hotkeys+Stdkeys"
+msgstr ""
+
+msgid "Hide mainmenu entry"
+msgstr "Piilota valinta päävalikosta"
+
+msgid "Show clock"
+msgstr "Näytä kello"
+
+msgid "Auto-update pages"
+msgstr "Automaattinen sivupäivitys"
+
+msgid "G0 code block"
+msgstr "G0-koodilohko"
+
+msgid "G2 code block"
+msgstr "G2-koodilohko"
+
+msgid "16-Color Mode"
+msgstr ""
+
+msgid "max"
+msgstr ""
+
+msgid "Presets"
+msgstr ""
+
+msgid "visible"
+msgstr ""
+
+msgid "OSD left (%)"
+msgstr ""
+
+msgid "OSD top (%)"
+msgstr ""
+
+msgid "OSD width (%)"
+msgstr ""
+
+msgid "OSD height (%)"
+msgstr ""
+
+msgid "OSD frame pixel"
+msgstr ""
+
+msgid "Text Font"
+msgstr "Käytä kirjasinta"
+
+msgid "Text Vertical Offset"
+msgstr ""
+
+msgid "Background transparency"
+msgstr "Taustan läpinäkyvyys"
+
+msgid "Key bindings"
+msgstr "Näppäintoiminnot"
+
+msgid "Levels"
+msgstr ""
+
+msgid "Level"
+msgstr ""
+
+msgid "  Page number"
+msgstr "  Sivunumero"
+
+msgid "Half Page"
+msgstr ""
+
+msgid "ChangeChan"
+msgstr ""
+
+msgid "SwitchBack"
+msgstr ""
+
+msgid "FooterLine"
+msgstr ""
+
+msgid "HkLevel+"
+msgstr ""
+
+msgid "HkLevel-"
+msgstr ""
+
+msgid "Preset+"
+msgstr ""
+
+msgid "Preset-"
+msgstr ""
+
+msgid "Left"
+msgstr ""
+
+msgid "Top"
+msgstr ""
+
+msgid "Width"
+msgstr ""
+
+msgid "Height"
+msgstr ""
+
+msgid "Frame"
+msgstr ""
+
+msgid "TxVoffset"
+msgstr ""
+
+msgid "BackTrans"
+msgstr ""
+
+#~ msgid "OSD height"
+#~ msgstr "Korkeus"
+
+#~ msgid "OSD width"
+#~ msgstr "Leveys"
+
+#~ msgid "OSD horizontal align"
+#~ msgstr "Pystykeskitys"
+
+#~ msgid "OSD vertical align"
+#~ msgstr "Vaakakeskitys"

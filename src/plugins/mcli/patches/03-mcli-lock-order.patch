@@ -1,0 +1,932 @@
+diff -ruN a/device.c b/device.c
+--- a/device.c	2026-12-27 01:59:20.688868603 +0100
++++ b/device.c	2026-12-27 01:59:20.696868593 +0100
+@@ -30,6 +30,15 @@
+ 
+ using namespace std;
+ 
++static void DestroyRecv (recv_info_t *r)
++{
++	if (!r) return;
++	recv_stop (r);
++	register_ten_handler (r, NULL, NULL);
++	register_ts_handler (r, NULL, NULL);
++	recv_del (r);
++}
++
+ static int handle_ts (unsigned char *buffer, size_t len, void *p)
+ {
+ 	return p ? ((cMcliDevice *) p)->HandleTsData (buffer, len) : len;
+@@ -94,7 +103,7 @@
+ 	memset (&m_ten, 0, sizeof (tra_t));
+ 	m_pids[0].pid=-1;
+ 	m_disabletimeout = TEMP_DISABLE_TIMEOUT_DEFAULT;
+-	m_r = NULL;
++	m_r.reset ();
+ 	m_tunerref = NULL;
+ 	m_camref = NULL;
+ 	InitMcli ();
+@@ -143,71 +152,79 @@
+ 	LOCK_THREAD;
+ #ifdef DEBUG_TUNE
+ 	DEBUG_MASK(DEBUG_BIT_TUNE,
+-	dsyslog("mcli::%s: device %d: %d -> %d", __FUNCTION__, CardIndex()+1, m_enable, val);
++	dsyslog("mcli::%s: device %d: %d -> %d", __FUNCTION__, CardIndex()+1, (int)m_enable.load(), (int)val);
+ 	)
+ #endif
+-	m_enable = val;
+-	if (!m_enable) {
+-		recv_stop (m_r);
+-		m_tuned = false;
+-		if(GetCaEnable()) {
+-			SetCaEnable(false);
+-			m_mcli->CAMFree(m_camref);
+-			m_camref = NULL;
+-		}
+-		if(m_tunerref) {
+-			m_mcli->TunerFree(m_tunerref);
+-			m_tunerref = NULL;
+-			m_fetype = -1;
++	if (!val) {
++		struct cam_pool *old_cam = NULL;
++		struct tuner_pool *old_tuner = NULL;
++		{
++			cMutexLock rLock (&m_r_mutex);
++			m_enable = false;
++			std::shared_ptr<recv_info_t> r = m_r;
++			if (r) recv_stop (r.get ());
++			m_tuned = false;
++			if (GetCaEnable()) {
++				SetCaEnable(false);
++				old_cam = m_camref;
++				m_camref = NULL;
++			}
++			if (m_tunerref) {
++				old_tuner = m_tunerref;
++				m_tunerref = NULL;
++				m_fetype = -1;
++			}
+ 		}
++		if (old_cam) m_mcli->CAMFree(old_cam);
++		if (old_tuner) m_mcli->TunerFree(old_tuner);
+ 	} else {
+-		if(m_tunerref == NULL) {
+-#if VDRVERSNUM < 10702	
+-			bool s2=m_chan.Modulation() == QPSK_S2 || m_chan.Modulation() == PSK8;
+-#elif VDRVERSNUM < 10714
+-			bool s2=m_chan.System() == SYS_DVBS2;
+-#elif VDRVERSNUM < 10722
+-			cDvbTransponderParameters dtp(m_chan.Parameters());
+-			bool s2=dtp.System() == SYS_DVBS2;
+-#elif VDRVERSNUM < 10723
+-        #error "vdr version not supported"
+-#else
+-			cDvbTransponderParameters dtp(m_chan.Parameters());
+-			bool s2=dtp.System() == DVB_SYSTEM_2;
+-#endif
++		m_enable = true;
++		cChannel chanCopy;
++		bool hasTuner = false;
++		{
++			cMutexLock rLock (&m_r_mutex);
++			hasTuner = (m_tunerref != NULL);
++			chanCopy = m_chan;
++		}
++		if (!hasTuner) {
++			cDvbTransponderParameters dtp(chanCopy.Parameters());
++			bool s2 = dtp.System() == DVB_SYSTEM_2;
+ 			bool ret = false;
+ 			int pos;
+ 			int type;
+-				
+-			TranslateTypePos(type, pos, m_chan.Source());
+-			if(s2) {
+-				type=FE_DVBS2;
+-			}
++
++			TranslateTypePos(type, pos, chanCopy.Source());
++			if (s2) type = FE_DVBS2;
+ 			ret = m_mcli->TunerAvailable((fe_type_t)type, pos);
+-			if(!ret && type == FE_QPSK) {
++			if (!ret && type == FE_QPSK) {
+ 				type = FE_DVBS2;
+ 				ret = m_mcli->TunerAvailable((fe_type_t)type, pos);
+ 			}
+-			if(!ret) {
+-				return;
+-			}
+-			m_fetype = type;
++			if (!ret) return;
+ 
+ 			int slot = -1;
+-			if(m_chan.Ca(0)<=0xff) {
+-				slot=m_chan.Ca(0)&0x03;
+-				if(slot) {
+-					slot--;
+-				}
++			if (chanCopy.Ca(0) <= 0xff) {
++				slot = chanCopy.Ca(0) & 0x03;
++				if (slot) slot--;
+ 			}
+ 
+ 			bool triggerCam = not(m_cam_disable || (m_debugmask & DEBUG_BIT_Action_SkipTriggerCam));
+-			if((m_chan.Ca() || triggerCam) && !GetCaEnable() && m_mcli->CAMAvailable(NULL, slot) && (m_camref=m_mcli->CAMAlloc(NULL, slot))) {
+-				SetCaEnable();
++			struct cam_pool *new_cam = NULL;
++			if ((chanCopy.Ca() || triggerCam) && !GetCaEnable() && m_mcli->CAMAvailable(NULL, slot)) {
++				new_cam = m_mcli->CAMAlloc(NULL, slot);
+ 			}
+ 
+-			recv_tune (m_r, (fe_type_t)m_fetype, m_pos, &m_sec, &m_fep, m_pids);
+-			m_tuned = true;
++			cMutexLock rLock (&m_r_mutex);
++			m_fetype = type;
++			if (new_cam) {
++				m_camref = new_cam;
++				SetCaEnable();
++			}
++			std::shared_ptr<recv_info_t> r = m_r;
++			if (r) {
++				recv_tune (r.get (), (fe_type_t)m_fetype.load(), m_pos, &m_sec, &m_fep, m_pids);
++				m_tuned = true;
++			}
+ 		}
+ 	}
+ }
+@@ -225,29 +242,27 @@
+ 	}
+ //#endif
+ //	printf("Device %d Receiving %d Priority %d\n",CardIndex () + 1, Receiving (true), Priority());
+-	if((!Receiving (true) && (((time(NULL)-m_last) >= m_disabletimeout)) ) || now) {
+-		recv_stop (m_r);
+-		m_tuned = false;
+-		if(GetCaEnable()) {
+-			SetCaEnable(false);
+-#ifdef DEBUG_TUNE
+-			DEBUG_MASK(DEBUG_BIT_TUNE,
+-			dsyslog("mcli::%s: Releasing CAM on device %d (%s) (disable, %d)\n", __FUNCTION__, CardIndex()+1, m_chan.Name(), now);
+-			)
+-#endif
+-			m_mcli->CAMFree(m_camref);
+-			m_camref = NULL;
+-		}
+-		if(m_tunerref) {
+-#ifdef DEBUG_TUNE
+-			DEBUG_MASK(DEBUG_BIT_TUNE,
+-			dsyslog("mcli::%s: Releasing tuner on device %d (%s)", __FUNCTION__, CardIndex()+1, m_chan.Name());
+-			)
+-#endif			
+-			m_mcli->TunerFree(m_tunerref, false);
+-			m_tunerref = NULL;
+-			m_fetype = -1;
++	if((!Receiving (true) && (((time(NULL)-m_last.load()) >= m_disabletimeout)) ) || now) {
++		struct cam_pool *old_cam = NULL;
++		struct tuner_pool *old_tuner = NULL;
++		{
++			cMutexLock rLock (&m_r_mutex);
++			std::shared_ptr<recv_info_t> r = m_r;
++			if (r) recv_stop (r.get ());
++			m_tuned = false;
++			if (GetCaEnable()) {
++				SetCaEnable(false);
++				old_cam = m_camref;
++				m_camref = NULL;
++			}
++			if (m_tunerref) {
++				old_tuner = m_tunerref;
++				m_tunerref = NULL;
++				m_fetype = -1;
++			}
+ 		}
++		if (old_cam) m_mcli->CAMFree(old_cam);
++		if (old_tuner) m_mcli->TunerFree(old_tuner, true);
+ 		if(!now) {
+ 			Unlock();
+ 		}
+@@ -301,20 +316,21 @@
+ 
+ void cMcliDevice::InitMcli (void)
+ {
++	LOCK_THREAD;
++	cMutexLock rLock (&m_r_mutex);
+ 	if (m_r) return;
+-	m_r = recv_add ();
+-
+-	register_ten_handler (m_r, handle_ten, this);
+-	register_ts_handler (m_r, handle_ts, this);
++	recv_info_t *raw = recv_add ();
++	if (!raw) return;
++	register_ten_handler (raw, handle_ten, this);
++	register_ts_handler (raw, handle_ts, this);
++	m_r.reset (raw, DestroyRecv);
+ }
+ 
+ void cMcliDevice::ExitMcli (void)
+ {
+-	if (!m_r) return;
+-	register_ten_handler (m_r, NULL, NULL);
+-	register_ts_handler (m_r, NULL, NULL);
+-	recv_del (m_r);
+-	m_r = NULL;
++	LOCK_THREAD;
++	cMutexLock rLock (&m_r_mutex);
++	m_r.reset ();
+ }
+ 
+ bool cMcliDevice::ProvidesSource (int Source) const
+@@ -329,10 +345,17 @@
+ 	
+ 	TranslateTypePos(type, pos, Source);
+ 
+-	if(m_tunerref) {
+-		ret= (type == m_fetype) || (type == FE_QPSK && m_fetype == FE_DVBS2);
+-		if(ret) {
+-			ret = m_mcli->TunerSatelitePositionLookup(m_tunerref, pos);
++	struct tuner_pool *tr = NULL;
++	int ft = -1;
++	{
++		cMutexLock rLock (&m_r_mutex);
++		tr = m_tunerref;
++		ft = m_fetype.load();
++	}
++	if (tr) {
++		ret = (type == ft) || (type == FE_QPSK && ft == FE_DVBS2);
++		if (ret) {
++			ret = m_mcli->TunerSatelitePositionLookup(tr, pos);
+ 		}
+ 	}
+ 	
+@@ -383,10 +406,14 @@
+ 		if(s2) {
+ 			type=FE_DVBS2;
+ 		}
+-		if(m_tunerref) {
+-			ret = (m_fetype == type) || (type == FE_QPSK && m_fetype == FE_DVBS2);
+-		} else {
+-			ret = false;
++		{
++			cMutexLock rLock (&m_r_mutex);
++			if (m_tunerref) {
++				int ft = m_fetype.load();
++				ret = (ft == type) || (type == FE_QPSK && ft == FE_DVBS2);
++			} else {
++				ret = false;
++			}
+ 		}
+ 		if(!ret) {
+ 			ret = m_mcli->TunerAvailable((fe_type_t)type, pos);
+@@ -411,20 +438,22 @@
+ 	if (!m_enable || !m_tuned) {
+ 		return false;
+ 	}
+-
+-#if VDRVERSNUM > 10713
+-	 cDvbTransponderParameters m_dtp(m_chan.Parameters());
+-	 cDvbTransponderParameters dtp(Channel->Parameters());
+-#endif
+- 
+-	if (m_ten.s.st & FE_HAS_LOCK && m_chan.Source() == Channel->Source() &&
+-	        m_chan.Transponder() == Channel->Transponder() && m_chan.Frequency() == Channel->Frequency() &&
+-#if VDRVERSNUM > 10713
+-			m_dtp.Modulation() == dtp.Modulation() &&
+-#else	        
+-	                m_chan.Modulation() == Channel->Modulation() &&
+-#endif
+-	                        m_chan.Srate() == Channel->Srate()) {
++	cChannel chanCopy;
++	{
++		cMutexLock rLock (&m_r_mutex);
++		chanCopy = m_chan;
++	}
++	uint32_t st = 0;
++	{
++		cMutexLock tLock (&m_ten_mutex);
++		st = m_ten.s.st;
++	}
++	cDvbTransponderParameters m_dtp(chanCopy.Parameters());
++	cDvbTransponderParameters dtp(Channel->Parameters());
++	if ((st & FE_HAS_LOCK) && chanCopy.Source() == Channel->Source() &&
++	        chanCopy.Transponder() == Channel->Transponder() && chanCopy.Frequency() == Channel->Frequency() &&
++	        m_dtp.Modulation() == dtp.Modulation() &&
++	        chanCopy.Srate() == Channel->Srate()) {
+ 		return true;
+ 	}
+ 	return false;
+@@ -443,9 +472,12 @@
+ 			slot--;
+ 		}
+ 	}
+-	if(m_camref && (m_camref->slot == slot || slot == -1)) {
+-		return true;
+-	} 
++	{
++		cMutexLock rLock (&m_r_mutex);
++		if (m_camref && (m_camref->slot == slot || slot == -1)) {
++			return true;
++		}
++	}
+ 	if(!m_mcli->CAMAvailable(NULL, slot) && !m_mcli->CAMSteal(NULL, slot, steal)) {
+ 		return false;
+ 	}
+@@ -610,6 +642,12 @@
+ 		return scrNotAvailable;
+ 	};
+ 	LOCK_THREAD;
++	{
++		cMutexLock rLock (&m_r_mutex);
++		if (!m_enable || !m_r) {
++			return false;
++		}
++	}
+ 
+ 	if(is_scan) {
+ 		m_disabletimeout = TEMP_DISABLE_TIMEOUT_SCAN;
+@@ -636,7 +674,12 @@
+ 				slot--;
+ 			}
+ 		}
+-		if((m_camref=m_mcli->CAMAlloc(NULL, slot))) {
++		struct cam_pool *alloc_cam = m_mcli->CAMAlloc(NULL, slot);
++		if (alloc_cam) {
++			{
++				cMutexLock rLock (&m_r_mutex);
++				m_camref = alloc_cam;
++			}
+ 			SetCaEnable();
+ 		}
+ 		else if(Channel->Ca()) {
+@@ -668,47 +711,61 @@
+ 		type = FE_DVBS2;
+ 	}
+ 
+-	if(m_tunerref && (FE_QPSK == type) && (FE_DVBS2 == m_fetype)) type = FE_DVBS2;
+-	if(m_tunerref && (m_fetype != type || !m_mcli->TunerSatelitePositionLookup(m_tunerref, pos))) {
+-		m_mcli->TunerFree(m_tunerref);
+-		m_tunerref = NULL;
++	struct tuner_pool *cur_tr = NULL;
++	{
++		cMutexLock rLock (&m_r_mutex);
++		cur_tr = m_tunerref;
+ 	}
+-	
+-	if(s2 && (m_fetype != FE_DVBS2)) {
+-		if(m_tunerref) {
+-			m_mcli->TunerFree(m_tunerref);
++	if (cur_tr && (FE_QPSK == type) && (FE_DVBS2 == m_fetype.load())) type = FE_DVBS2;
++	if (cur_tr && (m_fetype.load() != type || !m_mcli->TunerSatelitePositionLookup(cur_tr, pos))) {
++		{
++			cMutexLock rLock (&m_r_mutex);
+ 			m_tunerref = NULL;
+ 		}
+-		type=FE_DVBS2;
++		m_mcli->TunerFree(cur_tr);
++		cur_tr = NULL;
++	}
++
++	if (s2 && (m_fetype.load() != FE_DVBS2)) {
++		if (cur_tr) {
++			{
++				cMutexLock rLock (&m_r_mutex);
++				m_tunerref = NULL;
++			}
++			m_mcli->TunerFree(cur_tr);
++			cur_tr = NULL;
++		}
++		type = FE_DVBS2;
+ 	}
+ 
+-	if(m_tunerref == NULL) {
+-		m_tunerref = m_mcli->TunerAlloc((fe_type_t)type, pos);
+-		if(m_tunerref == NULL && type == FE_QPSK) {
++	if (cur_tr == NULL) {
++		cur_tr = m_mcli->TunerAlloc((fe_type_t)type, pos);
++		if (cur_tr == NULL && type == FE_QPSK) {
+ 			type = FE_DVBS2;
+-			m_tunerref = m_mcli->TunerAlloc((fe_type_t)type, pos);
++			cur_tr = m_mcli->TunerAlloc((fe_type_t)type, pos);
+ 		}
+ 		m_tuned = false;
+-		if(m_tunerref == NULL) {
++		if (cur_tr == NULL) {
+ 			return false;
+ 		}
+-		m_fetype = type;
++		{
++			cMutexLock rLock (&m_r_mutex);
++			m_tunerref = cur_tr;
++			m_fetype = type;
++		}
+ 	}
+ 
+-	m_pos = pos;
+-
+ 	if (IsTunedToTransponder (Channel) && !is_scan) {
++		cMutexLock rLock (&m_r_mutex);
++		m_pos = pos;
+ 		m_chan = *Channel;
+-
+-#ifdef DEBUG_TUNE
+-		DEBUG_MASK(DEBUG_BIT_TUNE,
+-                dsyslog("mcli::%s: Already tuned to transponder on DVB %d", __FUNCTION__, CardIndex () + 1);
+-		)
+-#endif
+ 		return true;
+ 	} else {
++		cMutexLock tLock (&m_ten_mutex);
+ 		memset (&m_ten, 0, sizeof (tra_t));
+ 	}
++	cMutexLock rLock (&m_r_mutex);
++	m_pos = pos;
+ 	memset (&m_sec, 0, sizeof (recv_sec_t));
+ 	memset (&m_fep, 0, sizeof (struct dvb_frontend_parameters));
+ 	m_chan = *Channel;
+@@ -718,7 +775,7 @@
+ 	dsyslog ("mcli::%s: Really tuning now DVB:%d to Channel:%s, Provider:%s, Source:%d, LiveView:%s, IsScan:%d CA:%d", __FUNCTION__, CardIndex () + 1, Channel->Name (), Channel->Provider (), Channel->Source (), LiveView ? "true" : "false", is_scan, Channel->Ca());
+ 	)
+ #endif
+-	switch (m_fetype) {
++	switch (m_fetype.load()) {
+ 	case FE_DVBS2:
+ 	case FE_QPSK:{		// DVB-S
+ 
+@@ -832,23 +889,23 @@
+ 		return false;
+ 	}
+ 
+-	recv_tune (m_r, (fe_type_t)m_fetype, m_pos, &m_sec, &m_fep, m_pids);
++	std::shared_ptr<recv_info_t> r = m_r;
++	if (!m_enable || !r) {
++		return false;
++	}
++	recv_tune (r.get (), (fe_type_t)m_fetype.load(), m_pos, &m_sec, &m_fep, m_pids);
+ 	m_tuned = true;
+-	if((m_pids[0].pid==-1)) {
++	if ((m_pids[0].pid == -1)) {
+ 		dvb_pid_t pi;
+ 		memset(&pi, 0, sizeof(dvb_pid_t));
+-		recv_pid_add (m_r, &pi);
+-//		printf("add dummy pid 0 @ %p\n", this);
++		recv_pid_add (r.get (), &pi);
+ 	}
+-#ifdef DEBUG_PIDS
+-	DEBUG_MASK(DEBUG_BIT_PIDS,
+-	dsyslog ("mcli::%s: %p Pidsnum:%d m_pidsnum:%d", __FUNCTION__, m_r, m_mcpidsnum, m_pidsnum);
+-	for (int i = 0; i < m_mcpidsnum; i++) {
+-		dsyslog ("mcli::%s: Pid:%d Id:%d", __FUNCTION__, m_pids[i].pid, m_pids[i].id);
++	time_t now = time(NULL);
++	m_last = now;
++	{
++		cMutexLock tLock (&m_ten_mutex);
++		m_ten.lastseen = now;
+ 	}
+-	)
+-#endif
+-	m_ten.lastseen=m_last=time(NULL);
+ 	m_showtuning = true;
+ 	return true;
+ }
+@@ -857,14 +914,27 @@
+ {
+ 	dbg ("HasLock TimeoutMs:%d\n", TimeoutMs);
+ 
+-	if ((m_ten.s.st & FE_HAS_LOCK) || !TimeoutMs) {
+-		return m_ten.s.st & FE_HAS_LOCK;
++	uint32_t st = 0;
++	{
++		cMutexLock tLock (&m_ten_mutex);
++		st = m_ten.s.st;
++	}
++	if ((st & FE_HAS_LOCK) || !TimeoutMs) {
++		return st & FE_HAS_LOCK;
++	}
++	cMutexLock MutexLock ((cMutex*)&mutex);
++	{
++		cMutexLock tLock (&m_ten_mutex);
++		st = m_ten.s.st;
+ 	}
+-	cMutexLock MutexLock ((cMutex*)&mutex); // ugly hack to lock a mutex in a const member
+-	if (TimeoutMs && !(m_ten.s.st & FE_HAS_LOCK)) {
+-		((cCondVar&)m_locked).TimedWait ((cMutex&)mutex, TimeoutMs); // ugly hack to lock a mutex in a const member
++	if (TimeoutMs && !(st & FE_HAS_LOCK)) {
++		((cCondVar&)m_locked).TimedWait ((cMutex&)mutex, TimeoutMs);
+ 	}
+-	if (m_ten.s.st & FE_HAS_LOCK) {
++	{
++		cMutexLock tLock (&m_ten_mutex);
++		st = m_ten.s.st;
++	}
++	if (st & FE_HAS_LOCK) {
+ 		return true;
+ 	}
+ 	return false;
+@@ -872,17 +942,13 @@
+ 
+ bool cMcliDevice::SetPid (cPidHandle * Handle, int Type, bool On)
+ {
+-#ifdef DEBUG_TUNE
+-	DEBUG_MASK(DEBUG_BIT_TUNE,
+-	dsyslog ("mcli::%s: DVB:%d Pid:%d (%s), Type:%d, On:%d, used:%d sid:%d ca_enable:%d channel_ca:%d", __FUNCTION__, CardIndex () + 1, Handle->pid, m_chan.Name(), Type, On, Handle->used, m_chan.Sid(), GetCaEnable(), m_chan.Ca (0));
+-	)
+-#endif
+ 	dvb_pid_t pi;
+ 	memset (&pi, 0, sizeof (dvb_pid_t));
+-	if (!m_enable) {
++	cMutexLock rLock (&m_r_mutex);
++	std::shared_ptr<recv_info_t> r = m_r;
++	if (!m_enable || !r) {
+ 		return false;
+ 	}
+-	// LOCK_THREAD; // deactivated because resulting in deadlock with osdteletext and zapping
+ 	if (Handle->pid && (On || !Handle->used)) {
+ 		m_pidsnum += On ? 1 : -1;
+ 		if (m_pidsnum < 0) {
+@@ -892,57 +958,32 @@
+ 		if (On) {
+ 			pi.pid = Handle->pid;
+ 			if (GetCaEnable() && (m_chan.Ca(0) || (m_camref && m_camref->trigger && (!m_camref->triggerSid || m_camref->triggerSid == m_chan.Sid())))) {
+-				pi.id= m_chan.Sid();
+-				if(m_chan.Ca(0)<=0xff) {
+-					pi.priority=m_chan.Ca(0)&0x03;
++				pi.id = m_chan.Sid();
++				if (m_chan.Ca(0) <= 0xff) {
++					pi.priority = m_chan.Ca(0) & 0x03;
+ 				}
+ 				if (!m_chan.Ca(0)) {
+ 					m_camref->triggerSid = pi.id;
+-#ifdef DEBUG_TUNE
+-					DEBUG_MASK(DEBUG_BIT_TUNE,
+-					dsyslog("Mcli::%s: FTA CAM-Trigger Pid %d Sid %d", __FUNCTION__, pi.pid, pi.id);
+-					)
+-#endif
+ 				}
+-			} 
++			}
+ #ifdef ENABLE_DEVICE_PRIORITY
+ 			int Prio = Priority();
+-			if(Prio>50) // Recording prio high
+-				pi.priority |= 3<<2;
+-			else if(Prio > 10) // Recording prio normal
+-				pi.priority |= 2<<2;
+-			else if(Prio >= 0) // Recording prio low
+-				pi.priority |= 1<<2;
+-			else if(Prio == -1) // Live
+-				pi.priority |= 1<<2;
+-#endif
+-#ifdef DEBUG_PIDS_ADD_DEL
+-			DEBUG_MASK(DEBUG_BIT_PIDS_ADD_DEL,
+-			dsyslog ("mcli::%s: DVB:%d Add Pid:%d Sid:%d Type:%d Prio:%d %d", __FUNCTION__, CardIndex () + 1, pi.pid, pi.id, Type, pi.priority, m_chan.Ca(0));
+-			)
++			if (Prio > 50)
++				pi.priority |= 3 << 2;
++			else if (Prio > 10)
++				pi.priority |= 2 << 2;
++			else if (Prio >= 0 || Prio == -1)
++				pi.priority |= 1 << 2;
+ #endif
+-			recv_pid_add (m_r, &pi);
++			recv_pid_add (r.get (), &pi);
+ 		} else {
+-#ifdef DEBUG_PIDS_ADD_DEL
+-			DEBUG_MASK(DEBUG_BIT_PIDS_ADD_DEL,
+-			dsyslog ("mcli::%s: DVB:%d Del Pid:%d", __FUNCTION__, CardIndex () + 1, Handle->pid);
+-			)
+-#endif
+ 			if (m_camref)
+ 				m_camref->trigger = false;
+-			recv_pid_del (m_r, Handle->pid);
++			recv_pid_del (r.get (), Handle->pid);
+ 		}
+ 	}
+-	m_mcpidsnum = recv_pids_get (m_r, m_pids);
+-#ifdef DEBUG_PIDS
+-	DEBUG_MASK(DEBUG_BIT_PIDS,
+-	dsyslog ("mcli::%s: %p Pidsnum:%d m_pidsnum:%d m_filternum:%d", __FUNCTION__, m_r, m_mcpidsnum, m_pidsnum, m_filternum);
+-	for (int i = 0; i < m_mcpidsnum; i++) {
+-		dsyslog ("mcli::%s: Pid:%d Id:%d", __FUNCTION__, m_pids[i].pid, m_pids[i].id);
+-	}
+-	)
+-#endif
+-	m_last=time(NULL);
++	m_mcpidsnum = recv_pids_get (r.get (), m_pids);
++	m_last = time(NULL);
+ 	return true;
+ }
+ 
+@@ -1021,41 +1062,33 @@
+ 		return -1;
+ 	}
+ 	LOCK_THREAD;
+-	m_filternum++;
+-//	printf ("OpenFilter (%d/%d/%d) pid:%d tid:%d mask:%04x %s\n", m_filternum, m_pidsnum, m_mcpidsnum, Pid, Tid, Mask, ((m_filternum+m_pidsnum) < m_mcpidsnum) ? "PROBLEM!!!":"");
+-	dvb_pid_t pi;
+-	memset (&pi, 0, sizeof (dvb_pid_t));
+-	pi.pid = Pid;
+-//      printf ("Add Pid:%d\n", pi.pid);
+-	recv_pid_add (m_r, &pi);
+-	m_mcpidsnum = recv_pids_get (m_r, m_pids);
+-#ifdef DEBUG_PIDS
+-	DEBUG_MASK(DEBUG_BIT_PIDS,
+-	dsyslog ("mcli::%s: %p Pidsnum:%d m_pidsnum:%d", __FUNCTION__, m_r, m_mcpidsnum, m_pidsnum);
+-	for (int i = 0; i < m_mcpidsnum; i++) {
+-		dsyslog ("mcli::%s: Pid:%d Id:%d", __FUNCTION__, m_pids[i].pid, m_pids[i].id);
++	{
++		cMutexLock rLock (&m_r_mutex);
++		std::shared_ptr<recv_info_t> r = m_r;
++		if (!m_enable || !r) {
++			return -1;
++		}
++		m_filternum++;
++		dvb_pid_t pi;
++		memset (&pi, 0, sizeof (dvb_pid_t));
++		pi.pid = Pid;
++		recv_pid_add (r.get (), &pi);
++		m_mcpidsnum = recv_pids_get (r.get (), m_pids);
+ 	}
+-	)
+-#endif
+ 	return m_filters->OpenFilter (Pid, Tid, Mask);
+ }
+ 
+ void cMcliDevice::CloseFilter (int Handle)
+ {
+-	if (!m_enable) {
+-		return;
+-	}
+-
+ 	LOCK_THREAD;
+ 	int pid = m_filters->CloseFilter (Handle);
+-	
+-	if ( pid != -1) {
+-//		printf("CloseFilter FULL\n");
+-		recv_pid_del (m_r, pid);
+-		m_mcpidsnum = recv_pids_get (m_r, m_pids);
++	cMutexLock rLock (&m_r_mutex);
++	std::shared_ptr<recv_info_t> r = m_r;
++	if (pid != -1 && r) {
++		recv_pid_del (r.get (), pid);
++		m_mcpidsnum = recv_pids_get (r.get (), m_pids);
+ 	}
+-	m_filternum--;
+-//	printf ("CloseFilter(%d/%d/%d) pid:%d %s\n", m_filternum, m_pidsnum, m_mcpidsnum, pid, pid==-1?"PID STILL USED":"");
++	if (m_filternum > 0) m_filternum--;
+ }
+ 
+ #ifdef DEVICE_ATTRIBUTES
+@@ -1195,7 +1228,7 @@
+ 	if (!m_enable) {
+ #ifdef DEBUG_RESOURCES
+ 		DEBUG_MASK(DEBUG_BIT_RESOURCES,
+-		dsyslog("mcli::%s: DVB:%d m_fetype=%d not enabled", __FUNCTION__, CardIndex () + 1, m_fetype);
++		dsyslog("mcli::%s: DVB:%d m_fetype=%d not enabled", __FUNCTION__, CardIndex () + 1, m_fetype.load());
+ 		)
+ #endif
+ 		return NULL;
+@@ -1203,14 +1236,14 @@
+ 	if (!m_tuned) {
+ #ifdef DEBUG_RESOURCES
+ 		DEBUG_MASK(DEBUG_BIT_RESOURCES,
+-		dsyslog("mcli::%s: DVB:%d m_fetype=%d not tuned", __FUNCTION__, CardIndex () + 1, m_fetype);
++		dsyslog("mcli::%s: DVB:%d m_fetype=%d not tuned", __FUNCTION__, CardIndex () + 1, m_fetype.load());
+ 		)
+ #endif
+ 		return NULL;
+ 	};
+ #ifdef DEBUG_RESOURCES
+ 	DEBUG_MASK(DEBUG_BIT_RESOURCES,
+-	dsyslog("mcli::%s: DVB:%d m_chan.Name='%s', m_chan.Number=%d m_fetype=%d", __FUNCTION__, CardIndex () + 1, m_chan.Name(), m_chan.Number(), m_fetype);
++	dsyslog("mcli::%s: DVB:%d m_chan.Name='%s', m_chan.Number=%d m_fetype=%d", __FUNCTION__, CardIndex () + 1, m_chan.Name(), m_chan.Number(), m_fetype.load());
+ 	)
+ #endif
+ 	return &m_chan;
+@@ -1224,13 +1257,13 @@
+ #if 0
+ #ifdef DEBUG_RESOURCES
+ 		DEBUG_MASK(DEBUG_BIT_RESOURCES,
+-		dsyslog("mcli::%s: m_fetype=%d not enabled", __FUNCTION__, m_fetype);
++		dsyslog("mcli::%s: m_fetype=%d not enabled", __FUNCTION__, m_fetype.load());
+ 		)
+ #endif
+ #endif
+ 		return "";
+ 	};
+-	switch (m_fetype) {
++	switch (m_fetype.load()) {
+ 		case FE_QAM:
+ 			return "DVB-C";
+ 		case FE_OFDM:
+diff -ruN a/device.h b/device.h
+--- a/device.h	2026-12-27 01:59:20.684868607 +0100
++++ b/device.h	2026-12-27 01:59:20.696868593 +0100
+@@ -9,6 +9,8 @@
+ #ifndef VDR_MCLI_DEVICE_H
+ #define VDR_MCLI_DEVICE_H
+ 
++#include <atomic>
++#include <memory>
+ #include <vdr/device.h>
+ #include "mcliheaders.h"
+ 
+@@ -25,24 +27,25 @@
+ 	int m_pidsnum;
+ 	int m_mcpidsnum;
+ 	bool m_dvr_open;
+-	recv_info_t *m_r;
++	std::shared_ptr<recv_info_t> m_r;
++	mutable cMutex m_r_mutex;
+ 	recv_sec_t m_sec;
+ 	int m_pos;
+ 	struct dvb_frontend_parameters m_fep;
+ 	dvb_pid_t m_pids[RECV_MAX_PIDS];
+ 	tra_t m_ten;
+ 	mutable cMutex m_ten_mutex;
+-	int m_fetype;
++	std::atomic<int> m_fetype;
+ 	cChannel m_chan;
+ 	cMutex mutex;
+-	bool m_enable;
+-	time_t m_last;
++	std::atomic<bool> m_enable;
++	std::atomic<time_t> m_last;
+ 	int m_filternum;
+ 	int m_disabletimeout;
+-	bool m_tuned;
++	std::atomic<bool> m_tuned;
+ 	bool m_showtuning;
+-	bool m_ca_enable;
+-	bool m_ca_override;
++	std::atomic<bool> m_ca_enable;
++	std::atomic<bool> m_ca_override;
+ 	struct tuner_pool *m_tunerref;
+ 	struct cam_pool *m_camref;
+ 
+@@ -85,7 +88,7 @@
+ 	}
+ 	virtual int NumProvidedSystems(void) const
+ 	{
+-		return (m_fetype == FE_DVBS2)?2:1;
++		return (m_fetype.load() == FE_DVBS2)?2:1;
+ 	}
+   
+ //#ifdef REELVDR
+@@ -139,13 +142,13 @@
+ 	void SetFEType (fe_type_t val);
+ 	fe_type_t GetFEType (void)
+ 	{
+-		return (fe_type_t)m_fetype;
++		return (fe_type_t)m_fetype.load();
+ 	};
+ 	void InitMcli (void);
+ 	void ExitMcli (void);
+ 	virtual bool ProvidesS2 () const
+ 	{
+-		return m_fetype == FE_DVBS2;
++		return m_fetype.load() == FE_DVBS2;
+ 	}
+ 	virtual bool HasInput (void) const
+ 	{
+diff -ruN a/mcli.c b/mcli.c
+--- a/mcli.c	2026-12-27 01:59:20.688868603 +0100
++++ b/mcli.c	2026-12-27 01:59:20.696868593 +0100
+@@ -135,6 +135,7 @@
+ 	m_cmd.mld_start = 1;
+ 	m_mmi_init_done = 0;
+ 	m_recv_init_done = 0;
++	m_reconfiguring = false;
+ 	m_mld_init_done = 0;
+ 	m_api_init_done = 0;
+ 	m_tuner_max = MCLI_MAX_DEVICES;
+@@ -888,6 +889,11 @@
+ 	while (Running ()) {
+ 		netCVChanged = false;
+ 		Lock ();
++		if (m_reconfiguring) {
++			Unlock ();
++			usleep (50 * 1000);
++			continue;
++		}
+ 		if(!InitMcli()) {
+ 			Unlock ();
+ 			usleep (250 * 1000);
+@@ -1124,7 +1130,18 @@
+ 
+ void cPluginMcli::reconfigure (void)
+ {
+-	Lock();
++	reconfigure_iface (NULL);
++}
++
++void cPluginMcli::reconfigure_iface (const char *new_iface)
++{
++	// Globale Sperrreihenfolge: m_reconf_mutex -> Device-Sperre -> Plugin-Sperre -> nc_lock_list.
++	// REINIT haelt niemals die Plugin-Sperre waehrend Geraete- oder Init/Exit-Operationen.
++	cMutexLock reconfLock (&m_reconf_mutex);
++	Lock ();
++	m_reconfiguring = true;
++	Unlock ();
++
+ 	for (cMcliDeviceObject * d = m_devs.First (); d;) {
+ 		cMcliDeviceObject *next = m_devs.Next (d);
+ 		d->d ()->SetEnable (false);
+@@ -1133,6 +1150,11 @@
+ 	}
+ 	ExitMcli ();
+ 	PostExitMcli ();
++
++	Lock ();
++	if (new_iface && *new_iface) {
++		snprintf (m_cmd.iface, sizeof (m_cmd.iface), "%s", new_iface);
++	}
+ 	nc_lock_list ();
+ 	netceiver_info_list_t *nc_list = nc_get_list ();
+ 	if (nc_list) {
+@@ -1148,16 +1170,25 @@
+ 	for(int i=0; i<CAM_POOL_MAX; i++) {
+ 		m_cam_pool[i].max = -1;
+ 	}
++	Unlock ();
++
+ 	PreInitMcli ();
+ 	InitMcli ();
+ 	for (cMcliDeviceObject * d = m_devs.First (); d; d = m_devs.Next (d)) {
+ 		d->d ()->InitMcli ();
+ 	}
+-	Unlock();
++
++	Lock ();
++	m_reconfiguring = false;
++	Unlock ();
+ 	UpdateDevices();
+ }
+ 
+ void cPluginMcli::UpdateDevices() {
++	Lock ();
++	bool busy = m_reconfiguring;
++	Unlock ();
++	if (busy) return;
+ 	int tc = TunerCount();
+ 	int dc = min(tc, m_devs.Count());
+ 	int c = dc;
+@@ -1311,11 +1342,17 @@
+ 	// Process SVDRP commands this plugin implements
+ 
+ 	if (strcasecmp (Command, "IFACE") == 0) {
++		char cur_iface[IFNAMSIZ];
++		bool active;
++		Lock ();
++		snprintf (cur_iface, sizeof (cur_iface), "%s", m_cmd.iface[0] ? m_cmd.iface : "none");
++		active = m_recv_init_done;
++		Unlock ();
+ 		return cString::sprintf ("iface=%s active=%d tuners=%d",
+-		                         m_cmd.iface[0] ? m_cmd.iface : "none",
+-		                         m_recv_init_done, TunerCount ());
++		                         cur_iface, active, TunerCount ());
+ 	}
+ 	if (strcasecmp (Command, "REINIT") == 0) {
++		char new_dev[IFNAMSIZ] = "";
+ 		if (Option && *Option) {
+ 			while (*Option == ' ' || *Option == '\t') Option++;
+ 			char dev[IFNAMSIZ];
+@@ -1326,13 +1363,18 @@
+ 			}
+ 			dev[k] = '\0';
+ 			if (!strcmp (dev, "none") || !strncmp (dev, "eth", 3) || !strncmp (dev, "en", 2) || !strncmp (dev, "br", 2)) {
+-				snprintf (m_cmd.iface, sizeof (m_cmd.iface), "%s", dev);
++				snprintf (new_dev, sizeof (new_dev), "%s", dev);
+ 			}
+ 		}
+-		isyslog ("mcli::SVDRPCommand: REINIT iface='%s'", m_cmd.iface[0] ? m_cmd.iface : "none");
+-		reconfigure ();
+-		return cString::sprintf ("Mcli-plugin: iface=%s active=%d",
+-		                         m_cmd.iface[0] ? m_cmd.iface : "none", m_recv_init_done);
++		isyslog ("mcli::SVDRPCommand: REINIT iface='%s'", new_dev[0] ? new_dev : (m_cmd.iface[0] ? m_cmd.iface : "none"));
++		reconfigure_iface (new_dev[0] ? new_dev : NULL);
++		char cur_iface[IFNAMSIZ];
++		bool active;
++		Lock ();
++		snprintf (cur_iface, sizeof (cur_iface), "%s", m_cmd.iface[0] ? m_cmd.iface : "none");
++		active = m_recv_init_done;
++		Unlock ();
++		return cString::sprintf ("Mcli-plugin: iface=%s active=%d", cur_iface, active);
+ 	}
+         else if (strcasecmp(Command, "GETTC") == 0)
+         {
+diff -ruN a/mcli.h b/mcli.h
+--- a/mcli.h	2026-12-27 01:59:20.688868603 +0100
++++ b/mcli.h	2026-12-27 01:59:20.696868593 +0100
+@@ -91,6 +91,8 @@
+       private:
+ 	// Add any member variables or functions you may need here.
+ 	cMcliDeviceList m_devs;
++	cMutex m_reconf_mutex;
++	bool m_reconfiguring;
+ 	cmdline_t m_cmd;
+ 	UDPContext *m_cam_mmi;
+ 	cam_pool_t m_cam_pool[CAM_POOL_MAX]; 
+@@ -154,6 +156,7 @@
+ 	bool InitMcli (void);
+ 	bool PreInitMcli (void);
+ 	void reconfigure (void);
++	void reconfigure_iface (const char *new_iface);
+ 	void UpdateDevices();
+ 
+ 	int CAMPoolAdd(netceiver_info_t *nci);

@@ -1,0 +1,13 @@
+--- a/menu.c
++++ b/menu.c
+@@ -5407,6 +5407,10 @@
+               }
+            }
+       }
++      // A named, explicitly opted-in timer can start without late EPG data.
++      if (!timer->HasFlags(tfInstant) && timer->Aux() &&
++          !strcmp(timer->Aux(), "avg2-no-epg-wait"))
++         return false;
+       if (seconds == 0)
+          dsyslog("waiting for EPG info...");
+       cCondWait::SleepMs(1000);

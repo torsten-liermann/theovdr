@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "stand": "2026-12-27",
+  "lizenz_hinweis": "Nur Logos mit nachweisbar geklaerter Weiterverbreitungs- und Markenlizenz (z. B. CC0-1.0, CC-BY-4.0, MIT oder ausdrueckliche Sender-Freigabe). Markenrechtlich geschuetzte Senderlogos ohne Freigabe werden bewusst nicht aufgenommen.",
+  "erlaubte_spdx": ["CC0-1.0", "CC-BY-4.0", "MIT", "BSD-3-Clause"],
+  "logos": []
+}

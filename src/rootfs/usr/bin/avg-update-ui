@@ -1,0 +1,6 @@
+#!/bin/sh
+# Oeffnet den Software-Aktualisierungsdialog (mit Aenderungen & TV-Bestaetigung)
+# im VDR-Plugin avgsetup.
+set -eu
+: >/run/avgsetup.open_update
+printf 'Software-Aktualisierung wird am Fernseher geoeffnet...\n'

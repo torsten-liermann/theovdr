@@ -1,0 +1,399 @@
+diff -ruN a/HdCommChannel.c b/HdCommChannel.c
+--- a/HdCommChannel.c	2026-12-27 21:27:03.845439603 +0100
++++ b/HdCommChannel.c	2026-12-27 21:27:30.109402021 +0100
+@@ -41,6 +41,7 @@
+         static std::atomic<bool> g_paused(false);
+         static std::atomic<bool> g_stillPicture(false);
+         static std::atomic<bool> g_playActive(false);
++        static std::atomic<bool> g_h264StreamActive(false);
+         static std::atomic<bool> g_needRestore(false);
+         static std::atomic<int64_t> g_lastWaitingMs(0);
+         static std::atomic<unsigned> g_stallCount(0);
+@@ -179,6 +180,7 @@
+         void SetPlaybackPaused(bool paused) NO_THROW { g_paused.store(paused, std::memory_order_release); }
+         void SetStillPicture(bool still) NO_THROW { g_stillPicture.store(still, std::memory_order_release); }
+         void SetPlayActive(bool active) NO_THROW { g_playActive.store(active, std::memory_order_release); }
++        void SetH264StreamActive(bool active) NO_THROW { g_h264StreamActive.store(active, std::memory_order_release); }
+         void NoteDataWaiting() NO_THROW { g_lastWaitingMs.store(mono_ms(), std::memory_order_release); }
+         bool ConsumeRestoreNeeded() NO_THROW { return g_needRestore.exchange(false, std::memory_order_acq_rel); }
+ 
+@@ -1234,12 +1236,16 @@
+             int prevStc = 0, prevRp = -1;
+             int64_t stallSinceMs = 0, nextFailedRetryMs = 0;
+             int64_t attachStartMs = 0;
++            bool sawHealthyFrames = false;
++            int64_t zeroFrmSinceMs = 0, lastZeroFrmResyncMs = 0;
++            int zeroFrmRpMoves = 0;
+ 
+             while (!wd_sleep_ms(200, true)) {
+                 unsigned reqId = g_manualResetReqId.load(std::memory_order_acquire);
+                 if (reqId != g_manualResetDoneId.load(std::memory_order_acquire)) {
+                     HandleManualReset(reqId);
+                     stallSinceMs = 0; prevRp = -1;
++                    sawHealthyFrames = false; zeroFrmSinceMs = 0; zeroFrmRpMoves = 0;
+                     nextFailedRetryMs = mono_ms() + 15000;
+                     continue;
+                 }
+@@ -1252,6 +1258,7 @@
+                         attachStartMs = 0;
+                         stallSinceMs = 0;
+                         prevRp = -1;
++                        sawHealthyFrames = false; zeroFrmSinceMs = 0; zeroFrmRpMoves = 0;
+                     } else if (now - attachStartMs >= 50000) {
+                         g_cardState.store(CARD_FAILED, std::memory_order_release);
+                         set_last_stage("boot_zeitlimit");
+@@ -1268,6 +1275,7 @@
+                         set_last_stage("vollreset");
+                         g_needRestore.store(true, std::memory_order_release);
+                         stallSinceMs = 0; prevRp = -1;
++                        sawHealthyFrames = false; zeroFrmSinceMs = 0; zeroFrmRpMoves = 0;
+                     } else {
+                         nextFailedRetryMs = mono_ms() + 15000;
+                     }
+@@ -1277,12 +1285,14 @@
+                 if (GetCardState() == CARD_RECOVERING ||
+                     g_paused.load(std::memory_order_acquire) || g_stillPicture.load(std::memory_order_acquire)) {
+                     stallSinceMs = 0;
++                    sawHealthyFrames = false; zeroFrmSinceMs = 0; zeroFrmRpMoves = 0;
+                     continue;
+                 }
+ 
+                 bool pciOk = (hdshm_pci_present() != 0);
+                 bool rootOk = pciOk && (hdshm_root_valid() != 0);
+                 bool needTrigger = false;
++                bool needStage0Resync = false;
+                 int snapStc = 0, snapPts = 0, snapRp = -1, snapWp = -1, snapHdp = 0, snapHdc = 0, snapFrames = 0;
+ 
+                 {
+@@ -1291,6 +1301,7 @@
+                     bool recentWait = (lastWait > 0 && (now - lastWait) <= 1000);
+ 
+                     if (!rootOk || !hda) {
++                        sawHealthyFrames = false; zeroFrmSinceMs = 0; zeroFrmRpMoves = 0;
+                         if (recentWait || !pciOk) {
+                             if (stallSinceMs == 0) stallSinceMs = now;
+                             if (now - stallSinceMs >= stallLimitMs) needTrigger = true;
+@@ -1304,6 +1315,7 @@
+                         snapPts = hda->player[0].hde_last_pts;
+                         snapFrames = hda->player[0].decoder_frames;
+                         bool hwPaused = (hda->player[0].pause != 0);
++                        bool hwTrick = (hda->player[0].trickspeed != 0);
+ 
+                         if (chStream1.ch_ && chStream1.ch_->control_area && chStream1.ch_->control_area->mapped) {
+                             volatile hd_channel_control_t *q =
+@@ -1312,6 +1324,30 @@
+                             snapWp = q->write_entry;
+                         }
+ 
++                        /* Detect internal hdplayer decoder_reset() mid-GOP H.264 lockup early:
++                         * stream was decoding (sawHealthyFrames), now decoder_frames==0 continuously
++                         * for >= 1.5 s while hdplayer still consumes packets into its 4 MiB VES ring. */
++                        bool h264Active = g_h264StreamActive.load(std::memory_order_acquire);
++                        if (!h264Active || !snapHdp || hwPaused || hwTrick) {
++                            sawHealthyFrames = false;
++                            zeroFrmSinceMs = 0;
++                            zeroFrmRpMoves = 0;
++                        } else if (snapFrames > 0) {
++                            sawHealthyFrames = true;
++                            zeroFrmSinceMs = 0;
++                            zeroFrmRpMoves = 0;
++                        } else if (sawHealthyFrames) {
++                            if (snapRp >= 0 && prevRp >= 0 && snapRp != prevRp) {
++                                if (zeroFrmSinceMs == 0) zeroFrmSinceMs = now;
++                                zeroFrmRpMoves++;
++                            }
++                            if (zeroFrmSinceMs > 0 && zeroFrmRpMoves >= 4 &&
++                                (now - zeroFrmSinceMs) >= 1500 &&
++                                (now - lastZeroFrmResyncMs) >= 5000) {
++                                needStage0Resync = true;
++                            }
++                        }
++
+                         /* Stall detection also works under backpressure (review5.md #5):
+                          * decisive is whether data is waiting (ring, backpressure, or queued decoder frames)
+                          * and the player makes no progress. */
+@@ -1334,6 +1370,23 @@
+                     }
+                 }
+ 
++                if (needStage0Resync && !needTrigger && !IsShuttingDown()) {
++                    esyslog_rb("Watchdog Stufe 0: H.264 decoder_frames=0 seit %lld ms bei laufendem Strom (rw=%d/%d) -> SPS-Neusync\n",
++                               (long long)(now - zeroFrmSinceMs), snapRp, snapWp);
++                    pthread_rwlock_wrlock(&g_shmRwLock);
++                    if (hda) {
++                        hda->player[0].data_generation = hda->player[0].data_generation + 1;
++                        __sync_synchronize();
++                    }
++                    pthread_rwlock_unlock(&g_shmRwLock);
++                    NotifyVideoSyncReset();
++                    lastZeroFrmResyncMs = now;
++                    sawHealthyFrames = false;
++                    zeroFrmSinceMs = 0;
++                    zeroFrmRpMoves = 0;
++                    continue;
++                }
++
+                 if (!needTrigger || IsShuttingDown()) continue;
+ 
+                 g_cardState.store(CARD_STALLED, std::memory_order_release);
+diff -ruN a/HdCommChannel.h b/HdCommChannel.h
+--- a/HdCommChannel.h	2026-12-27 21:27:03.845439603 +0100
++++ b/HdCommChannel.h	2026-12-27 21:27:03.865439574 +0100
+@@ -100,6 +100,7 @@
+         void SetPlaybackPaused(bool paused) NO_THROW;
+         void SetStillPicture(bool still) NO_THROW;
+         void SetPlayActive(bool active) NO_THROW;
++        void SetH264StreamActive(bool active) NO_THROW;
+         void NoteDataWaiting() NO_THROW;
+         inline void NoteStreamActivity() NO_THROW { NoteDataWaiting(); }
+         bool ConsumeRestoreNeeded() NO_THROW;
+diff -ruN a/ReelBoxDevice.c b/ReelBoxDevice.c
+--- a/ReelBoxDevice.c	2026-12-27 21:27:03.845439603 +0100
++++ b/ReelBoxDevice.c	2026-12-27 21:31:40.453040507 +0100
+@@ -133,6 +133,104 @@
+         }
+     }
+ 
++    static bool rb_matches_dvd_vob_audio_hdr(const uchar *es, int len)
++    {
++        if (!es || len <= 0 || (es[0] & 0xF0) != 0x80)
++            return false;
++        if (len < 4)
++            return true; /* guard against out-of-bounds reads in hdplayer3 audio_parse_ac3() */
++        int sub = (int)es[1] * 128 - 127;
++        int off = ((int)es[2] << 8) | (int)es[3];
++        return (sub < len) && (off < 3840);
++    }
++
++    /* Repacketize a complete Audio-PES into 188-byte TS packets using standard ISO 13818-1
++     * adaptation-field stuffing so that NO pusi=0 continuation packet starts with 0x80..0x8F.
++     * Prevents hdplayer3 audio_parse_ac3() (audio_parse.c:472,496) from mistaking mid-frame
++     * DVB AC-3/MP2 bytes for a DVD-VOB header, dropping 184 B, mis-syncing onto false AAC/MPEG
++     * headers, triggering vdec_adjust_pts() >500ms jump -> EMPTY_QUEUE_DELAY -> mid-GOP reset. */
++    static void rb_sanitize_audio_pes_ts(std::vector<uchar> &tsBuf, int pid, int &outCc)
++    {
++        if (tsBuf.size() < TS_SIZE)
++            return;
++
++        std::vector<uchar> pes;
++        pes.reserve(tsBuf.size());
++        for (size_t off = 0; off + TS_SIZE <= tsBuf.size(); off += TS_SIZE) {
++            const uchar *pkt = &tsBuf[off];
++            if (pkt[0] != TS_SYNC_BYTE || !TsHasPayload(pkt))
++                continue;
++            int po = TsPayloadOffset(pkt);
++            if (po >= TS_SIZE)
++                continue;
++            pes.insert(pes.end(), pkt + po, pkt + TS_SIZE);
++        }
++        if (pes.size() < 9 || pes[0] != 0x00 || pes[1] != 0x00 || pes[2] != 0x01)
++            return;
++        int hlen = 9 + (int)pes[8];
++        if (hlen > (int)pes.size())
++            return;
++
++        std::vector<uchar> out;
++        out.reserve(tsBuf.size() + 2 * TS_SIZE);
++        size_t pos = 0;
++        const size_t n = pes.size();
++        bool first = true;
++        while (pos < n) {
++            size_t rem = n - pos;
++            size_t chunk = (rem > 184U) ? 184U : rem;
++            if (pos + chunk < n && (pes[pos + chunk] & 0xF0) == 0x80) {
++                size_t minChunk = first ? (size_t)hlen : 1U;
++                size_t best = chunk;
++                while (best > minChunk && (pes[pos + best] & 0xF0) == 0x80)
++                    --best;
++                if (best < chunk && (pes[pos + best] & 0xF0) != 0x80) {
++                    chunk = best;
++                } else {
++                    /* Pathological run of 0x80..0x8F: fall back to exact 4-byte VOB condition */
++                    best = chunk;
++                    while (best > minChunk) {
++                        size_t nextRem = n - (pos + best);
++                        int nextLen = (nextRem > 184U) ? 184 : (int)nextRem;
++                        if (!rb_matches_dvd_vob_audio_hdr(&pes[pos + best], nextLen))
++                            break;
++                        --best;
++                    }
++                    if (best >= minChunk) {
++                        size_t nextRem = n - (pos + best);
++                        int nextLen = (nextRem > 184U) ? 184 : (int)nextRem;
++                        if (!rb_matches_dvd_vob_audio_hdr(&pes[pos + best], nextLen))
++                            chunk = best;
++                    }
++                }
++            }
++
++            uchar pkt[TS_SIZE];
++            pkt[0] = TS_SYNC_BYTE;
++            pkt[1] = (uchar)((first ? 0x40 : 0x00) | ((pid >> 8) & 0x1F));
++            pkt[2] = (uchar)(pid & 0xFF);
++            size_t pad = 184U - chunk;
++            if (pad == 0) {
++                pkt[3] = (uchar)(0x10 | (outCc & 0x0F));
++                memcpy(pkt + 4, &pes[pos], chunk);
++            } else {
++                pkt[3] = (uchar)(0x30 | (outCc & 0x0F));
++                pkt[4] = (uchar)(pad - 1U);
++                if (pad >= 2U) {
++                    pkt[5] = 0x00;
++                    if (pad > 2U)
++                        memset(pkt + 6, 0xFF, pad - 2U);
++                }
++                memcpy(pkt + 4 + pad, &pes[pos], chunk);
++            }
++            outCc = (outCc + 1) & 0x0F;
++            out.insert(out.end(), pkt, pkt + TS_SIZE);
++            pos += chunk;
++            first = false;
++        }
++        tsBuf.swap(out);
++    }
++
+     class SwitchStatusObserver : public cStatus
+     {
+     public:
+@@ -163,7 +261,7 @@
+         savedReplayIndex_(-1), savedReplayValid_(false),
+         waitForH264Sps_(true), spsWaitStartMs_(0), spsScShift_(0xFFFFFFFFU),
+         pesSawSlice_(false), lastVideoPts_(-1),
+-        audioPesExpected_(0), audioPesHave_(0), audioPesLastCc_(-1), audioPesPid_(0), audioPesActive_(false),
++        audioPesExpected_(0), audioPesHave_(0), audioPesLastCc_(-1), audioOutCc_(0), audioPesPid_(0), audioPesActive_(false),
+         traceActive_(false), traceChannelNum_(0),
+         traceT0Ms_(0), traceTunerMs_(0), tracePatPmtMs_(0), traceFirstTsMs_(0),
+         traceSpsMs_(0), tracePlayerMs_(0), traceDropPkts_(0), switchObserver_(NULL),
+@@ -734,6 +832,7 @@
+     {
+         if (ReelBoxDevice *dev = instance_) {
+             dev->ResetVideoSync();
++            dev->ClearLiveQueue(false);
+             if (dev->videoPlayer_)
+                 dev->videoPlayer_->Clear();
+         }
+@@ -750,6 +849,7 @@
+ 
+     void ReelBoxDevice::ResetVideoSync()
+     {
++        HdCommChannel::SetH264StreamActive(false);
+         cMutexLock lock(&tsSyncMutex_);
+         tsStageBuf_.clear();
+         ++tsStageGen_;
+@@ -808,6 +908,10 @@
+     {
+         if (!data || length <= 0 || (size_t)length > liveRing_.size())
+             return false;
++        if (!HdCommChannel::IsCardHealthy()) {
++            HdCommChannel::NoteDataWaiting();
++            return false;
++        }
+         pthread_mutex_lock(&liveMutex_);
+         if (liveCount_ + (size_t)length > liveRing_.size()) {
+             /* Bounded live queue full (e.g. card stopped): drop stale live data and re-arm SPS,
+@@ -862,7 +966,7 @@
+ 
+     void ReelBoxDevice::LiveSenderLoop()
+     {
+-        static const size_t kMaxChunk = 34048; /* >= 32 KiB atomic Audio-PES */
++        static const size_t kMaxChunk = 36864; /* >= 32 KiB atomic Audio-PES + stuffing margin */
+         std::vector<uchar> chunk(kMaxChunk);
+         const size_t cap = liveRing_.size();
+ 
+@@ -1020,6 +1124,7 @@
+                     apid = audioPesPid_ ? audioPesPid_ : playAudioPid_;
+                     vpid = playVideoPid_ ? playVideoPid_ : PatPmtParser()->Vpid();
+                     ResetAudioPesLocked();
++                    rb_sanitize_audio_pes_ts(tailAudio, apid, audioOutCc_);
+                 }
+             }
+             if (!tailAudio.empty()) {
+@@ -1642,6 +1747,8 @@
+                        if (drop)
+                                continue;
+ 
++                       HdCommChannel::SetH264StreamActive(isH264 && normalPlay);
++
+                        if (isReplay) {
+                                for (size_t u = 0; u + TS_SIZE <= unlockPrefix.size(); u += TS_SIZE)
+                                        SendOrStageReplayTs(&unlockPrefix[u], pid, apid, false);
+@@ -1709,6 +1816,7 @@
+                                        if (pktPid != audioPesPid_) {
+                                                ResetAudioPesLocked();
+                                                audioPesPid_ = pktPid;
++                                               audioOutCc_ = 0;
+                                        }
+                                        int off = TsPayloadOffset(pkt);
+                                        if (off >= TS_SIZE)
+@@ -1760,6 +1868,8 @@
+                                                        }
+                                                }
+                                        }
++                                       if (!readyPes.empty())
++                                               rb_sanitize_audio_pes_ts(readyPes, pktPid, audioOutCc_);
+                                }
+ 
+                                if (!readyPes.empty()) {
+@@ -2555,20 +2665,33 @@
+             }
+         }
+         if (!restoredReplay && (!Replaying() || Transferring()) && (Transferring() || cDevice::NumDevices() > 1)) {
++            bool hasLivePids = false;
+             {
+                 cMutexLock lock(&tsSyncMutex_);
+-                playVideoPid_ = 0;
+-                playAudioPid_ = 0;
++                hasLivePids = (playVideoPid_ != 0 || playAudioPid_ != 0);
+             }
+-            ResetVideoSync();
+-            ClearLiveQueue(false);
+-            ZeroCardPictureSize();
+-            int chNum = cDevice::CurrentChannel();
+-            if (chNum > 0) {
+-                LOCK_CHANNELS_READ;
+-                if (const cChannel *ch = Channels->GetByNumber(chNum)) {
+-                    SwitchChannel(ch, true);
+-                    isyslog_rb("Live-Kanal %d nach eHD-Wiederanlauf neu eingestellt\n", chNum);
++            if (Transferring() && hasLivePids) {
++                /* NotifyVideoSyncReset() already cleared queues and re-armed H.264 SPS gating;
++                 * LiveSenderLoop is already streaming the tuned channel into the recovered player.
++                 * Skipping SwitchChannel() avoids a redundant second blackout of 1.0-2.5 s. */
++                isyslog_rb("Live-Kanal %d laeuft nach eHD-Wiederanlauf ohne Neu-Umschaltung weiter\n",
++                           cDevice::CurrentChannel());
++            } else {
++                {
++                    cMutexLock lock(&tsSyncMutex_);
++                    playVideoPid_ = 0;
++                    playAudioPid_ = 0;
++                }
++                ResetVideoSync();
++                ClearLiveQueue(false);
++                ZeroCardPictureSize();
++                int chNum = cDevice::CurrentChannel();
++                if (chNum > 0) {
++                    LOCK_CHANNELS_READ;
++                    if (const cChannel *ch = Channels->GetByNumber(chNum)) {
++                        SwitchChannel(ch, true);
++                        isyslog_rb("Live-Kanal %d nach eHD-Wiederanlauf neu eingestellt\n", chNum);
++                    }
+                 }
+             }
+         }
+diff -ruN a/ReelBoxDevice.h b/ReelBoxDevice.h
+--- a/ReelBoxDevice.h	2026-12-27 21:27:03.845439603 +0100
++++ b/ReelBoxDevice.h	2026-12-27 21:27:03.865439574 +0100
+@@ -224,11 +224,13 @@
+         std::vector<uchar> pesHeadPkts_;
+         int64_t         lastVideoPts_;
+ 
+-        /* Atomic complete Audio-PES assembler (prevents hdplayer3 af.framep desync / false AAC lock). */
++        /* Atomic complete Audio-PES assembler (prevents hdplayer3 af.framep desync / false AAC lock
++         * and repacketizes pusi=0 boundaries away from 0x80..0x8F DVD-VOB misdetection). */
+         std::vector<uchar> audioPesBuf_;
+         int             audioPesExpected_;
+         int             audioPesHave_;
+         int             audioPesLastCc_;
++        int             audioOutCc_;
+         int             audioPesPid_;
+         bool            audioPesActive_;
+ 

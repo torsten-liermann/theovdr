@@ -1,0 +1,217 @@
+--- a/HdFbTrueColorOsd.c
++++ b/HdFbTrueColorOsd.c
+@@ -286,7 +286,9 @@
+         /*osdChannel_(Hd::HdCommChannel::Instance().bsc_osd),*/
+         dirty_(false),
+         inSetAreas_(false),
+-        usesPixmaps_(false)
++        usesPixmaps_(false),
++        hasAreas_(false),
++        forceFullBlit_(false)
+     {
+ 	    DEBUG_RB_OSD("called with left=%d top=%d\n", left, top);
+         int ret = 0;
+@@ -487,6 +489,7 @@
+                     if (HdCommChannel::hda)
+                         HdCommChannel::hda->osd_dont_touch |= 4;
+                 }
++                forceFullBlit_ = true;
+                 dirty_ = true;
+                 Flush();
+             } else {
+@@ -740,6 +743,10 @@
+                                                     bool replacePalette,
+                                                     bool blend)
+     {
++        if (ForwardToCosd()) {
++            cOsd::DrawBitmap(X, Y, bitmap, colorFg, colorBg, replacePalette, blend);
++            return;
++        }
+         unsigned char const *srcData = bitmap.Data(0,0); //(unsigned char const *)(bco->data);
+         unsigned char const *xs;
+         unsigned int qx, qy, xt1, yt1, xt, yt, vfx, vfy, vfw, vfh, x, y, w, h, m, *px, n;
+@@ -935,6 +942,10 @@
+ 
+     /* override */ void HdFbTrueColorOsd::DrawEllipse(int X1, int Y1, int X2, int Y2, tColor color, int quadrants)
+     {
++        if (ForwardToCosd()) {
++            cOsd::DrawEllipse(X1, Y1, X2, Y2, color, quadrants);
++            return;
++        }
+         DEBUG_RB_OSD_DF("called\n");
+ 
+         unsigned int l, t, r, b;
+@@ -1211,7 +1222,10 @@
+ 
+     /* override */ void HdFbTrueColorOsd::DrawPixel(int x, int y, tColor color)
+     {
+-    //esyslog("HdFbTrueColorOsd: DrawPixel\n");
++        if (ForwardToCosd()) {
++            cOsd::DrawPixel(x, y, color);
++            return;
++        }
+         esyslog_rb("HdFbTrueColorOsd::DrawPixel not supported\n");
+     }
+     
+@@ -1221,6 +1235,10 @@
+ 
+     /* override */ void HdFbTrueColorOsd::DrawRectangle(int x1, int y1, int x2, int y2, tColor color)
+     {
++        if (ForwardToCosd()) {
++            cOsd::DrawRectangle(x1, y1, x2, y2, color);
++            return;
++        }
+ 	    DEBUG_RB_OSD_DF("called with: x1=%d y1=%d x2=%d y2=%d color=%08x\n", x1, y1, x2, y2, color);
+ 
+         unsigned int l, t, r, b;
+@@ -1281,6 +1299,10 @@
+ 
+     /* override */ void HdFbTrueColorOsd::DrawRectangle(int x1, int y1, int x2, int y2, tColor color, int alphaGradH, int alphaGradV, int alphaGradStepH, int alphaGradStepV)
+     {
++        if (ForwardToCosd()) {
++            cOsd::DrawRectangle(x1, y1, x2, y2, color);
++            return;
++        }
+         DEBUG_RB_OSD("called with: x1=%d y1=%d x2=%d y2=%d color=%08x alphaGradH=%d alphaGradV=%d, alphaGradStepH=%d alphaGradStepV=%d\n", x1, y1, x2, y2, color, alphaGradH, alphaGradV, alphaGradStepH, alphaGradStepV);
+ 
+         unsigned int l, t, r, b;
+@@ -1317,6 +1339,10 @@
+ 
+     /* override */ void HdFbTrueColorOsd::DrawSlope(int x1, int y1, int x2, int y2, tColor color, int type)
+     {
++        if (ForwardToCosd()) {
++            cOsd::DrawSlope(x1, y1, x2, y2, color, type);
++            return;
++        }
+         esyslog_rb("HdFbTrueColorOsd::DrawSlope not supported\n");
+     }
+     
+@@ -1326,6 +1352,10 @@
+                                                   const cFont *font, int w, int h, int alignment)
+     {
+         if (!s_in) return;
++        if (ForwardToCosd()) {
++            cOsd::DrawText(x, y, s_in, colorFg, colorBg, font, w, h, alignment);
++            return;
++        }
+ 
+         DEBUG_RB_OSD_DT("called with: colorFg=%08x colorBg=%08x x=%i y=%i w=%i h=%i align=0x%02x Setup.AntiAlias=%d font->Height=%d '%s'\n", colorFg, colorBg, x, y, w, h, alignment, Setup.AntiAlias, font->Height(), s_in);
+ 
+@@ -1591,7 +1621,7 @@
+         flush_current = get_now_time();
+         flush_delta = flush_current - flush_last;
+ 
+-        if (usesPixmaps_) {
++        if (usesPixmaps_ || IsTrueColor()) {
+             LOCK_PIXMAPS;
+             while (cPixmapMemory *pm = dynamic_cast<cPixmapMemory *>(RenderPixmaps())) {
+                 int w = pm->ViewPort().Width();
+@@ -1601,6 +1631,47 @@
+                 DestroyPixmap(pm);
+                 dirty_ = true;
+             }
++            forceFullBlit_ = false;
++        } else if (hasAreas_ && osd && osd->buffer) {
++            for (int i = 0; cBitmap *bm = GetBitmap(i); i++) {
++                int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
++                bool need = false;
++                if (forceFullBlit_ && bm->Width() > 0 && bm->Height() > 0) {
++                    x1 = 0;
++                    y1 = 0;
++                    x2 = bm->Width() - 1;
++                    y2 = bm->Height() - 1;
++                    need = true;
++                } else {
++                    need = bm->Dirty(x1, y1, x2, y2);
++                }
++                if (need) {
++                    int bx = Left() + bm->X0();
++                    int by = Top() + bm->Y0();
++                    int dx0 = bx + x1;
++                    int dy0 = by + y1;
++                    int dx1 = bx + x2 + 1;
++                    int dy1 = by + y2 + 1;
++                    if (dx0 < 0) dx0 = 0;
++                    if (dy0 < 0) dy0 = 0;
++                    if (dx1 > (int)osd->width) dx1 = (int)osd->width;
++                    if (dy1 > (int)osd->height) dy1 = (int)osd->height;
++                    if (dx0 < dx1 && dy0 < dy1) {
++                        for (int dy = dy0; dy < dy1; dy++) {
++                            uint32_t *dst = (uint32_t *)osd->buffer + (size_t)dy * osd->width + dx0;
++                            int sy = dy - by;
++                            for (int dx = dx0; dx < dx1; dx++) {
++                                int sx = dx - bx;
++                                dst[dx - dx0] = bm->Color(*bm->Data(sx, sy));
++                            }
++                        }
++                        UpdateDirty(dx0, dy0, dx1, dy1);
++                        dirty_ = true;
++                    }
++                    bm->Clean();
++                }
++            }
++            forceFullBlit_ = false;
+         } else if (!dirty_ && flush_delta > flush_delta_max) {
+             dirty_ = true;
+         }
+@@ -1765,6 +1836,10 @@
+ 
+     /* override */ void HdFbTrueColorOsd::RestoreRegion()
+     {
++        if (ForwardToCosd()) {
++            cOsd::RestoreRegion();
++            return;
++        }
+         int x1 = savedRegion_x0; int y1 = savedRegion_y0; int x2 = savedRegion_x1; int y2 = savedRegion_y1+1;
+         int lines = y2 - y1+1;    
+         int pixels = x2 - x1;
+@@ -1778,6 +1853,10 @@
+ 
+     /* override */ void HdFbTrueColorOsd::SaveRegion(int x1, int y1, int x2, int y2)
+     {
++        if (ForwardToCosd()) {
++            cOsd::SaveRegion(x1, y1, x2, y2);
++            return;
++        }
+         x1 += Left(); y1 += Top(); x2 += Left(); y2 += Top();
+         savedRegion_x0 = x1; savedRegion_y0 = y1; savedRegion_x1 = x2; savedRegion_y1 = y2;
+         int lines = y2 - y1;    
+@@ -1861,6 +1940,16 @@
+         inSetAreas_ = true;
+         eOsdError ret = cOsd::SetAreas(areas, numAreas);
+         inSetAreas_ = false;
++        if (ret == oeOk) {
++            hasAreas_ = true;
++            usesPixmaps_ = IsTrueColor();
++            forceFullBlit_ = false;
++            if (osd && osd->buffer) {
++                memset(osd->buffer, 0x00, osd->width * osd->height * osd->bpp);
++                UpdateDirty(0, 0, (int)osd->width, (int)osd->height);
++                dirty_ = true;
++            }
++        }
+ 
+ #if 0
+         eOsdError ret = CanHandleAreas(areas, numAreas);
+@@ -1886,6 +1975,8 @@
+ 
+     /* override */ eOsdError HdFbTrueColorOsd::SetPalette(const cPalette &palette, int area)
+     {
++        if (!IsTrueColor())
++            return cOsd::SetPalette(palette, area);
+         dsyslog_rb("TrueColor OSD does not need to set palette for area=%d\n", area);
+         return oeOk;
+     }
+--- a/HdFbTrueColorOsd.h
++++ b/HdFbTrueColorOsd.h
+@@ -181,6 +181,10 @@
+         bool dirty_;
+         bool inSetAreas_;
+         bool usesPixmaps_;
++        bool hasAreas_;
++        bool forceFullBlit_;
++
++        bool ForwardToCosd() const { return usesPixmaps_ || IsTrueColor() || hasAreas_; }
+ 
+         static void ClearFontCache();
+ 

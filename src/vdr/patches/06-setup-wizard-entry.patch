@@ -1,0 +1,34 @@
+--- a/menu.c
++++ b/menu.c
+@@ -4679,6 +4679,10 @@ void cMenuSetup::Set(void)
+   Add(new cOsdItem(hk(tr("Recording")),     osUser6));
+   Add(new cOsdItem(hk(tr("Replay")),        osUser7));
+   Add(new cOsdItem(hk(tr("Miscellaneous")), osUser8));
++  if (cPluginManager::GetPlugin("avgsetup")) {
++     Add(new cOsdItem(hk("Ersteinrichtung"), osUser11));
++     Add(new cOsdItem(hk("Sendersuche"),     osUser12));
++     }
+   if (cPluginManager::HasPlugins())
+   Add(new cOsdItem(hk(tr("Plugins")),       osUser9));
+   Add(new cOsdItem(hk(tr("Restart")),       osUser10));
+@@ -4710,6 +4714,20 @@ eOSState cMenuSetup::ProcessKey(eKeys Key)
+     case osUser8: return AddSubMenu(new cMenuSetupMisc);
+     case osUser9: return AddSubMenu(new cMenuSetupPlugins);
+     case osUser10: return Restart();
++    case osUser11:
++         if (cPlugin *p = cPluginManager::GetPlugin("avgsetup")) {
++            p->Service("OpenWizard", NULL);
++            cRemote::CallPlugin("avgsetup");
++            return osEnd;
++            }
++         break;
++    case osUser12:
++         if (cPlugin *p = cPluginManager::GetPlugin("avgsetup")) {
++            p->Service("OpenScan", NULL);
++            cRemote::CallPlugin("avgsetup");
++            return osEnd;
++            }
++         break;
+     default: ;
+     }
+   if (I18nCurrentLanguage() != osdLanguage) {

@@ -1,0 +1,186 @@
+diff -ruN --no-dereference nc_a/lib/api_server.c nc_b/lib/api_server.c
+--- a/lib/api_server.c	2025-08-06 14:14:54.000000000 +0200
++++ b/lib/api_server.c	2026-12-27 01:59:20.672868622 +0100
+@@ -215,11 +215,14 @@
+ {
+ 	//FIXME memory leak on exit in context structres
+ 	s.run=0;
+-	close(s.fd);
+-	
++	if (s.fd >= 0) {
++		close(s.fd);
++		s.fd = -1;
++	}
+ 	if(pthread_exist(s.thread) && !pthread_cancel (s.thread)) {
+ 		pthread_join (s.thread, NULL);
+ 	}
++	s.thread = 0;
+ }
+ #endif
+ #ifdef API_SHM
+diff -ruN --no-dereference nc_a/lib/mld_reporter.c nc_b/lib/mld_reporter.c
+--- a/lib/mld_reporter.c	2025-08-06 14:14:54.000000000 +0200
++++ b/lib/mld_reporter.c	2026-12-27 01:59:20.672868622 +0100
+@@ -209,6 +209,7 @@
+ 			if(pthread_exist(mld_send_reports_thread) && !pthread_cancel (mld_send_reports_thread)) {
+ 				pthread_join (mld_send_reports_thread, NULL);
+ 			}
++			mld_send_reports_thread = 0;
+ 		}
+ #if 0
+ 		struct intnode *intn;
+diff -ruN --no-dereference nc_a/lib/recv_ccpp.c nc_b/lib/recv_ccpp.c
+--- a/lib/recv_ccpp.c	2025-08-06 14:14:54.000000000 +0200
++++ b/lib/recv_ccpp.c	2026-12-27 01:59:20.672868622 +0100
+@@ -503,8 +503,8 @@
+ 		inet_ntop (AF_INET6, &ten, (char *) host, INET6_ADDRSTRLEN);
+ 		dbg ("Start receive TEN for tid %d receiver %p at %s port %d %s\n", gettid (), r, host, port, iface);
+ #endif
+-		r->ten_run = 1;
+-		while (r->ten_run) {
++		__atomic_store_n (&r->ten_run, 1, __ATOMIC_RELEASE);
++		while (__atomic_load_n (&r->ten_run, __ATOMIC_ACQUIRE)) {
+ #ifdef MULTI_THREAD_RECEIVER
+ 			if ((n = udp_read (c.s, c.buf, XML_BUFLEN, 1000, NULL)) > 0) {
+ #else
+@@ -580,7 +580,7 @@
+ #endif
+ 	}
+ 	pthread_cleanup_pop (1);
+-	r->ten_run = 1;
++	__atomic_store_n (&r->ten_run, 1, __ATOMIC_RELEASE);
+ 	return NULL;
+ }
+ 
+diff -ruN --no-dereference nc_a/lib/recv_tv.c nc_b/lib/recv_tv.c
+--- a/lib/recv_tv.c	2025-08-06 14:14:54.000000000 +0200
++++ b/lib/recv_tv.c	2026-12-27 01:59:20.672868622 +0100
+@@ -452,20 +452,14 @@
+ static void stop_ten_receive (recv_info_t * r)
+ {
+ 	dbg ("mcli::%s: ->>>>>>>>>>>>>>>>>stop_ten_receive on receiver %p\n", __FUNCTION__,r);
+-	if (pthread_exist(r->recv_ten_thread) &&  r->ten_run) {
+-		dbg ("mcli::%s: cancel TEN receiver %p %ld\n", __FUNCTION__, r, r->recv_ten_thread);
+-		
+-		r->ten_run=0;
++	if (pthread_exist(r->recv_ten_thread)) {
++		pthread_t thr = r->recv_ten_thread;
++		pthread_null(r->recv_ten_thread);
++		__atomic_store_n (&r->ten_run, 0, __ATOMIC_RELEASE);
+ 		pthread_mutex_unlock (&lock);
+-		do {
+-			dbg ("mcli::%s: wait TEN stop receiver %p %ld\n", __FUNCTION__, r, r->recv_ten_thread);
+-			usleep(10000);
+-		} while (!r->ten_run);
++		pthread_join (thr, NULL);
+ 		pthread_mutex_lock (&lock);
+-		r->ten_run=0;
+-		dbg ("mcli::%s: cancel TEN done receiver %p\n", __FUNCTION__, r);
+-		pthread_detach (r->recv_ten_thread);
+-		pthread_null(r->recv_ten_thread);
++		__atomic_store_n (&r->ten_run, 0, __ATOMIC_RELEASE);
+ 	}
+ }
+ 
+@@ -475,17 +469,10 @@
+ static void start_ten_receive (recv_info_t * r)
+ {
+ 	if (r->pidsnum && !pthread_exist(r->recv_ten_thread)) {
+-#ifdef DEBUG
+-		char host[INET6_ADDRSTRLEN];
+-		inet_ntop (AF_INET6, &r->mcg, (char *) host, INET6_ADDRSTRLEN);
+-
+-		dbg ("mcli::%s: Start TEN for receiver %p %s\n", __FUNCTION__, r, host);
+-#endif
+-		r->ten_run = 0;
++		__atomic_store_n (&r->ten_run, 0, __ATOMIC_RELEASE);
+ 
+ 		int ret = pthread_create (&r->recv_ten_thread, NULL, recv_ten, r);
+-		while (!ret && !r->ten_run) {
+-			dbg ("mcli::%s: wait TEN startup receiver %p %ld\n", __FUNCTION__, r, r->recv_ten_thread);
++		while (!ret && !__atomic_load_n (&r->ten_run, __ATOMIC_ACQUIRE)) {
+ 			usleep (10000);
+ 		}
+ 		if (ret) {
+@@ -833,8 +820,23 @@
+ 
+ //-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ 
++static pthread_once_t receivers_once = PTHREAD_ONCE_INIT;
++
++static void init_receivers_once(void)
++{
++	dvbmc_list_init (&receivers.list);
++	pthread_mutex_init (&lock, NULL);
++	receivers.head = &receivers;
++}
++
++static void ensure_receivers_init(void)
++{
++	pthread_once (&receivers_once, init_receivers_once);
++}
++
+ recv_info_t *recv_add (void)
+ {
++	ensure_receivers_init();
+ 	recv_info_t *r=(recv_info_t *)malloc(sizeof(recv_info_t));
+ 	if(!r) {
+ 		err ("mcli::%s: Cannot get memory for receiver\n", __FUNCTION__);
+@@ -852,6 +854,8 @@
+ 
+ void recv_del (recv_info_t *r)
+ {
++	if (!r) return;
++	ensure_receivers_init();
+ 	pthread_mutex_lock (&lock);
+ 	stop_receive (r, 1);
+ 	dvbmc_list_remove(&r->list);
+@@ -906,9 +910,7 @@
+ 		}
+ 	}
+ 	
+-	dvbmc_list_init (&receivers.list);
+-	pthread_mutex_init (&lock, NULL);
+-	receivers.head=&receivers;
++	ensure_receivers_init();
+ #if ! defined WIN32 || defined __CYGWIN__
+ 	signal (SIGUSR1, &sig_handler);
+ #endif
+@@ -927,27 +929,31 @@
+ {
+ 	recv_info_t *r;
+ 	recv_info_t *rtmp;
++	ensure_receivers_init();
+ 	if(pthread_exist(recv_tra_thread) && !pthread_cancel (recv_tra_thread)) {
+ 		pthread_join (recv_tra_thread, NULL);
+ 	}
++	recv_tra_thread = 0;
+ 	if(pthread_exist(recv_tca_thread) && !pthread_cancel (recv_tca_thread)) {
+ 		pthread_join (recv_tca_thread, NULL);
+ 	}
++	recv_tca_thread = 0;
+ 	DVBMC_LIST_FOR_EACH_ENTRY_SAFE (r, rtmp, &receivers.head->list, recv_info_t, list) {
+ 		recv_del(r);
+ 	}
+ #if ! defined WIN32 || defined __CYGWIN__
+ 	signal (SIGUSR1, NULL);
+ #endif
+-	g_conf->maxinterfaces=0;
+-	if(g_conf->ints) {
+-		free (g_conf->ints);
++	if (g_conf) {
++		g_conf->maxinterfaces=0;
++		if(g_conf->ints) {
++			free (g_conf->ints);
++		}
++		free(g_conf);
++		g_conf = NULL;
+ 	}
+ #ifdef PTW32_STATIC_LIB
+ 	pthread_win32_process_detach_np();
+ #endif
+-	free(g_conf);
+-	xmlCleanupParser ();
+-	xmlMemoryDump ();
+ 	return 0;
+ }

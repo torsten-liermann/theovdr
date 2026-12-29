@@ -1,0 +1,45 @@
+#!/bin/sh
+# Startet die beweisbasierte Netzwerkerkennung sofort im Hintergrund, ohne
+# den Start von VDR, HD-Karte oder Menü zu verzögern.
+# Keine festen MAC-Adressen, kein Raten nach Kartenreihenfolge.
+set -u
+
+stamp() {
+    read -r up _ </proc/uptime 2>/dev/null || up="0.00"
+    msg="[$up] net-setup: $*"
+    printf '%s\n' "$msg"
+    printf '%s\n' "$msg" >>/run/log/boot.log 2>/dev/null || :
+    logger -t net-setup "$*" 2>/dev/null || :
+}
+
+mkdir -p /run/net /run/log
+
+# Kernel-Empfangspuffer für Multicast/Streamdev erhöhen
+[ -w /proc/sys/net/core/rmem_max ] && echo 1048576 >/proc/sys/net/core/rmem_max 2>/dev/null || :
+
+# Alle vorhandenen Ethernet-Karten hochfahren (keine Rollenannahme!)
+nic_list=""
+nic_count=0
+for p in /sys/class/net/eth* /sys/class/net/en*; do
+    [ -d "$p" ] || continue
+    dev=${p##*/}
+    nic_list="$nic_list $dev"
+    nic_count=$((nic_count + 1))
+    for k in accept_ra autoconf router_solicitations accept_redirects forwarding; do
+        [ -w "/proc/sys/net/ipv6/conf/$dev/$k" ] && echo 0 >"/proc/sys/net/ipv6/conf/$dev/$k" 2>/dev/null || :
+    done
+    [ -w "/proc/sys/net/ipv6/conf/$dev/force_mld_version" ] && echo 2 >"/proc/sys/net/ipv6/conf/$dev/force_mld_version" 2>/dev/null || :
+    [ -w "/proc/sys/net/ipv6/conf/$dev/mldv2_unsolicited_report_interval" ] && echo 180 >"/proc/sys/net/ipv6/conf/$dev/mldv2_unsolicited_report_interval" 2>/dev/null || :
+    # Runtime-PM auf Dauerbetrieb (verhindert PCI-Autosuspend bei r8169/Realtek)
+    [ -w "/sys/class/net/$dev/device/power/control" ] && echo on >"/sys/class/net/$dev/device/power/control" 2>/dev/null || :
+    ip link set "$dev" up 2>/dev/null || :
+    # Energy-Efficient Ethernet (802.3az) abschalten, falls vom Treiber/PHY unterstuetzt
+    [ -x /usr/sbin/ethtool ] && /usr/sbin/ethtool --set-eee "$dev" eee off >/dev/null 2>&1 || :
+done
+nic_list=${nic_list# }
+
+stamp "Ethernet-Anschluesse hochgefahren ($nic_count: ${nic_list:-keine}); starte net-manager im Hintergrund"
+
+setsid /usr/bin/net-manager >/run/log/net-manager.log 2>&1 </dev/null &
+echo $! >/run/net/manager.pid
+exit 0
