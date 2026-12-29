@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TheoVDR 1.0.3, VDR für die ReelBox Avantgarde II</title>
+  <title>TheoVDR 1.0.4, VDR für die ReelBox Avantgarde II</title>
   <meta name="description" content="Freie Software für die ReelBox Avantgarde II: Kabelfernsehen, Aufnahmen, Programmübersicht und Fernsehen im Browser. Lässt sich vom USB-Stick ausprobieren, ohne die Festplatte zu ändern.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
@@ -32,7 +32,7 @@
         <p class="lead">TheoVDR macht aus der ReelBox Avantgarde II wieder einen aktuellen Kabelreceiver mit Videorekorder. Die Software beruht auf VDR 2.8.4 und Debian 12 und läuft allein auf der Box.</p>
 
         <div class="actions">
-          <a class="btn-primary" href="https://github.com/torsten-liermann/theovdr/releases/latest/download/theovdr-1.0.3-usb.img">USB-Abbild 1.0.3 herunterladen, 129 MB</a>
+          <a class="btn-primary" href="https://github.com/torsten-liermann/theovdr/releases/latest/download/theovdr-1.0.4-usb.img">USB-Abbild 1.0.4 herunterladen, 129 MB</a>
           <a class="btn-secondary" href="https://github.com/torsten-liermann/theovdr">Quelltext auf GitHub</a>
         </div>
 
@@ -44,7 +44,7 @@
         </figure>
 
         <div class="notice">
-          <p>TheoVDR läuft bisher auf einer einzigen ReelBox Avantgarde II. Dort startete am 29. Dezember 2026 auch der USB-Stick, mit Sendersuche und Fernsehbild. Die Installation vom Stick auf die Festplatte ist nur im Emulator geprüft.</p>
+          <p>TheoVDR läuft bisher auf einer einzigen ReelBox Avantgarde II. Dort liefen am 29. Dezember 2026 auch Start und Fernsehen vom USB-Stick, mit Bild, Ton und Fernbedienung. Die Installation vom Stick auf die Festplatte ist nur im Emulator geprüft.</p>
         </div>
       </div>
     </header>
@@ -116,7 +116,7 @@
           <ol class="steps">
             <li>
               <div class="step-body">
-                <p><span class="step-title">USB-Abbild und Prüfsumme laden.</span> Laden Sie <a href="https://github.com/torsten-liermann/theovdr/releases/latest/download/theovdr-1.0.3-usb.img"><code>theovdr-1.0.3-usb.img</code></a> mit 129 MB sowie die zugehörige Prüfsummendatei <a href="https://github.com/torsten-liermann/theovdr/releases/latest/download/SHA256SUMS"><code>SHA256SUMS</code></a> herunter und prüfen Sie die SHA-256-Prüfsumme.</p>
+                <p><span class="step-title">USB-Abbild und Prüfsumme laden.</span> Laden Sie <a href="https://github.com/torsten-liermann/theovdr/releases/latest/download/theovdr-1.0.4-usb.img"><code>theovdr-1.0.4-usb.img</code></a> mit 129 MB sowie die zugehörige Prüfsummendatei <a href="https://github.com/torsten-liermann/theovdr/releases/latest/download/SHA256SUMS"><code>SHA256SUMS</code></a> herunter und prüfen Sie die SHA-256-Prüfsumme.</p>
               </div>
             </li>
             <li>
@@ -195,7 +195,7 @@
               </tr>
               <tr>
                 <th scope="row">USB-Start und Installation</th>
-                <td data-label="Ausstattung">Bootfähiges USB-Abbild 1.0.3 mit Sicherung und doppelter Bestätigung</td>
+                <td data-label="Ausstattung">Bootfähiges USB-Abbild 1.0.4 mit Sicherung und doppelter Bestätigung</td>
                 <td data-label="Prüfstand">Start und Fernsehen vom Stick auf einer Box geprüft, Sicherung und Installation nur im Emulator</td>
               </tr>
               <tr>
@@ -242,8 +242,8 @@
             <li><strong>Installation vom Stick am Gerät offen.</strong> Sicherung und Installation liefen bisher nur im Emulator. Offen ist auch die Bootmenü-Taste der älteren Kontron 986LCD-M/mITX.</li>
             <li><strong>Kein Praxistest für 986LCD-M und Satellit.</strong> Ältere Avantgarde-Hauptplatinen sowie DVB-S, DVB-S2 und DVB-T im NetCeiver wurden noch nicht an echter Hardware geprüft.</li>
             <li><strong>Keine Unterstützung für Avantgarde III und NetClient 2.</strong> Geräte mit Intel CE4100 nutzen eine andere Architektur ohne PCI-HD-Karte und laufen nicht mit TheoVDR.</li>
-            <li><strong>Aktualisierung in 1.0.3.</strong> Die Suche nach neuen Versionen erreicht GitHub nicht. Version 1.0.4 behebt das. Zum Ausprobieren spielt der Fehler keine Rolle, mit der Installation warten Sie besser auf 1.0.4.</li>
-            <li><strong>Verschlüsselte Sender.</strong> Verschlüsselte Programme sind gekennzeichnet und benötigen ein passendes CI-Modul mit Smartcard. Ein Modul im NetCeiver wird erkannt, die Entschlüsselung ist noch nicht geprüft.</li>
+            <li><strong>Umstieg von 1.0.3.</strong> Version 1.0.3 findet keine Aktualisierungen. Der Wechsel auf 1.0.4 geht einmalig über den USB-Stick, Aufnahmen und Einstellungen bleiben erhalten. Dieser Weg ist bisher nur im Emulator geprüft.</li>
+            <li><strong>Verschlüsselte Sender.</strong> Verschlüsselte Programme sind gekennzeichnet und benötigen ein passendes CI-Modul mit Smartcard. Zwei Module im NetCeiver werden erkannt, die Entschlüsselung ist noch nicht geprüft.</li>
             <li><strong>Keine kommerziellen Senderlogos und kein Fernwartungszugang.</strong> Markenlogos kommerzieller Sender sind aus Lizenzgründen nicht enthalten. Öffentliche Abbilder enthalten keinen SSH-Zugang.</li>
             <li><strong>Neuanlage bei Originalsoftware und BM2LTS.</strong> Bei einer Installation über Original-ReelBox-Software oder BM2LTS richtet der Assistent die Festplatte neu ein. Nur bei Entwicklungsversion 378 bleibt die Archivpartition mit Aufnahmen direkt erhalten.</li>
           </ul>
@@ -429,7 +429,7 @@
 
         <div class="english-summary" lang="en">
           <h3>English summary</h3>
-          <p>TheoVDR 1.0.3 is a standalone Debian 12 and VDR 2.8.4 system for the ReelBox Avantgarde II. It boots into memory from a 129 MB USB image without changing the internal hard disk. So far it has been tested on a single ReelBox Avantgarde II with a Kontron KT690/mITX board, an eHD card, and three DVB-C tuners. Real-device testing of the USB installer is still pending, and proprietary eHD firmware is not bundled. Read the <a href="https://github.com/torsten-liermann/theovdr#english-summary">English summary in the README on GitHub</a>.</p>
+          <p>TheoVDR 1.0.4 is a standalone Debian 12 and VDR 2.8.4 system for the ReelBox Avantgarde II. It boots into memory from a 129 MB USB image without changing the internal hard disk. So far it has been tested on a single ReelBox Avantgarde II with a Kontron KT690/mITX board, an eHD card, and three DVB-C tuners. Real-device testing of the USB installer is still pending, and proprietary eHD firmware is not bundled. Read the <a href="https://github.com/torsten-liermann/theovdr#english-summary">English summary in the README on GitHub</a>.</p>
         </div>
       </div>
     </footer>
