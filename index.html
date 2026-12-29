@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TheoVDR 1.0.3, VDR für die ReelBox Avantgarde II</title>
+  <meta name="description" content="Freie Software für die ReelBox Avantgarde II: Kabelfernsehen, Aufnahmen, Programmübersicht und Fernsehen im Browser. Lässt sich vom USB-Stick ausprobieren, ohne die Festplatte zu ändern.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#inhalt">Zum Inhalt springen</a>
+
+  <div class="page">
+    <header class="band band-hero">
+      <div class="band-label">
+        <h1>TheoVDR</h1>
+        <nav class="toc" aria-label="Abschnitte">
+          <ul>
+            <li><a href="#funktionen">Was die Box kann</a></li>
+            <li><a href="#ausprobieren">Ausprobieren</a></li>
+            <li><a href="#hardware">Hardware</a></li>
+            <li><a href="#grenzen">Grenzen und Firmware</a></li>
+            <li><a href="#fernbedienung">Fernbedienung</a></li>
+            <li><a href="#grundlagen">Vorgänger</a></li>
+            <li><a href="#rechtliches">Lizenz und Impressum</a></li>
+          </ul>
+        </nav>
+      </div>
+
+      <div class="content">
+        <p class="lead">TheoVDR macht aus der ReelBox Avantgarde II wieder einen aktuellen Kabelreceiver mit Videorekorder. Die Software beruht auf VDR 2.8.4 und Debian 12 und läuft allein auf der Box.</p>
+
+        <div class="actions">
+          <a class="btn-primary" href="https://github.com/torsten-liermann/theovdr/releases/latest/download/theovdr-1.0.3-usb.img">USB-Abbild 1.0.3 herunterladen, 129 MB</a>
+          <a class="btn-secondary" href="https://github.com/torsten-liermann/theovdr">Quelltext auf GitHub</a>
+        </div>
+
+        <figure class="figure-block">
+          <div class="shot">
+            <img src="bilder/epg-matrix.png" width="1280" height="720" alt="Bildschirmfoto der Programmübersicht für den Abend: neun Sender untereinander, die Zeit von 20:00 bis 22:00 Uhr waagerecht, eine Sendung um 20:15 Uhr markiert. Unten die vier Farbtasten: Rot Aufnehmen, Grün Früher, Gelb Später, Blau Jetzt.">
+          </div>
+          <figcaption>Programmübersicht am Fernseher, mit der blauen Taste auf 20:15 Uhr gesprungen.</figcaption>
+        </figure>
+
+        <div class="notice">
+          <p>TheoVDR läuft bisher auf einer einzigen ReelBox Avantgarde II. Dort startete am 29. Dezember 2026 auch der USB-Stick, mit Sendersuche und Fernsehbild. Die Installation vom Stick auf die Festplatte ist nur im Emulator geprüft.</p>
+        </div>
+      </div>
+    </header>
+
+    <main id="inhalt">
+      <section id="funktionen" class="band" aria-labelledby="h-funktionen">
+        <div class="band-label">
+          <h2 id="h-funktionen">Was die Box kann</h2>
+        </div>
+
+        <div class="content">
+          <p>Nach dem Einschalten startet die ReelBox Avantgarde II in etwa 20 bis 30 Sekunden ins Fernsehbild über die HD-Karte am HDMI-Ausgang. Sie bedienen das gesamte Gerät mit der originalen Reel-Fernbedienung. Ein Druck auf <kbd>OK</kbd> blendet am unteren Bildrand den gewählten Sender, die laufende Sendung, die verbleibende Dauer und die nächste Sendung ein.</p>
+
+          <figure class="figure-block">
+            <div class="shot shot-flach">
+              <img src="bilder/senderinfo.png" width="1280" height="240" loading="lazy" alt="Bildschirmfoto der Senderinfo mit Sendernummer, Sendername, laufender Sendung, Fortschrittsbalken, Uhrzeit, Restzeit und nächster Sendung.">
+            </div>
+            <figcaption>Senderinfo nach Druck auf OK, hier ohne das Fernsehbild dahinter.</figcaption>
+          </figure>
+
+          <h3>Programmübersicht</h3>
+          <p>Die Programmübersicht stellt laufende und kommende Sendungen mehrerer Sender in einem Zeitraster nebeneinander dar. Sie blättern zeitlich vor oder zurück, springen direkt zum Abendprogramm um 20:15 Uhr und öffnen mit der Taste <kbd>?</kbd> die vollständige Beschreibung einer Sendung. Videotext und eine Anzeige für Signalstärke und Empfangsqualität gehören ebenfalls zum System.</p>
+
+          <h3>Aufnahme und Suchtimer</h3>
+          <p>Eine laufende Sendung nehmen Sie sofort mit der Aufnahmetaste auf, dabei leuchtet die rote Anzeige an der Gerätefront. Zukünftige Sendungen merken Sie direkt in der Programmübersicht mit der roten Taste als Timer vor. Für Serien legen Sie im Hauptmenü Suchtimer nach Titel an, die neue Folgen automatisch einplanen und Terminkonflikte prüfen. Wenn Sie die Box mit <kbd>Power</kbd> ausschalten, weckt sie sich etwa fünf Minuten vor einem Timer selbstständig auf, zeichnet die Sendung auf der internen Festplatte auf und schaltet sich danach wieder ab.</p>
+
+          <figure class="figure-block">
+            <div class="shot">
+              <img src="bilder/hauptmenue.png" width="1280" height="720" loading="lazy" alt="Bildschirmfoto des Hauptmenüs von TheoVDR 1.0.3 mit den Punkten Programm, Kanäle, Timer, Aufzeichnungen, Bildanpassung, CI-Modul, Sendersuche, Suchtimer, Videotext und Signalinformationen. Rechts steht die nächste Sendung.">
+            </div>
+            <figcaption>Hauptmenü am Fernseher.</figcaption>
+          </figure>
+
+          <h3>Sendersuche mit Anbieterliste</h3>
+          <p>Für die Sendersuche bringt TheoVDR Startfrequenzen bekannter Kabelanbieter und vordefinierte Senderreihenfolgen mit. Die Sendersuche läuft im normalen Betrieb ohne Neustart, trennt Fernsehen und Radio, kennzeichnet verschlüsselte Sender und lässt bestehende Favoriten und Timer unverändert.</p>
+
+          <figure class="figure-block">
+            <div class="shot">
+              <img src="bilder/sendersuche.png" width="1024" height="576" alt="Bildschirmfoto der Sendersuche für Kabelfernsehen mit Auswahl von Land und Kabelanbieter, Anzeige von Startfrequenzen, Netzkennung, Symbolrate sowie einer Schaltfläche zum Starten der Suche mit OK.">
+            </div>
+            <figcaption>Sendersuche für Kabelfernsehen mit Auswahl von Land und Anbieter sowie den hinterlegten Startfrequenzen.</figcaption>
+          </figure>
+
+          <p>Beim ersten Start von einer neu eingerichteten Festplatte führt eine Ersteinrichtung in sechs Schritten am Fernseher durch Sprache, Bildformat und Ton, Empfangsprüfung, Sendersuche und Heimnetz. Sie lässt sich später jederzeit über das Menü erneut aufrufen.</p>
+
+          <figure class="figure-block">
+            <div class="shot">
+              <img src="bilder/ersteinrichtung.png" width="1024" height="576" alt="Bildschirmfoto von Schritt 2 von 6 der Ersteinrichtung am Fernseher mit den Einstellungen Bildformat 16:9, Bildanpassung Seitenverhältnis erhalten, HDMI-Auflösung 720p50 und Tonausgabe HDMI Stereo PCM.">
+            </div>
+            <figcaption>Zweiter Schritt der Ersteinrichtung am Fernseher mit Vorgaben für Bildformat, Auflösung und HDMI-Ton.</figcaption>
+          </figure>
+
+          <h3>Fernsehen im Browser im Heimnetz</h3>
+          <p>Wenn die ReelBox Avantgarde II per Netzwerkkabel am Router hängt, stellt sie im eigenen Heimnetz eine Weboberfläche ohne Konto und ohne fremden Dienst bereit. Am PC, Tablet oder Smartphone öffnen Sie dort Live-Fernsehen, Programmübersicht und Aufnahmearchiv ohne vorherige Kopplung. Für die Bedienung als Fernbedienung und die Verwaltung von Timern koppeln Sie das Smartphone einmalig über den QR-Code oder einen sechsstelligen Zahlencode aus dem Bildschirmmenü. Zusätzlich liefert die Box eine M3U-Wiedergabeliste und XMLTV-Programmdaten im Heimnetz. Aufnahmen und das laufende Fernsehbild am Gerät haben dabei immer Vorrang vor Browser-Zuschauern. Fernsehen und Aufnehmen am Fernseher funktionieren auch ohne Netzwerk.</p>
+          <figure class="figure-block">
+            <div class="shot shot-web">
+              <img src="bilder/web-programm.png" width="1280" height="800" loading="lazy" alt="Bildschirmfoto der Weboberfläche im Browser mit den Bereichen Programm, Sender, Timer, Suchtimer, Aufnahmen, NAS und Status. Darunter die Programmübersicht mit zehn Sendern von 13:00 bis 15:30 Uhr.">
+            </div>
+            <figcaption>Dieselbe Programmübersicht im Browser am PC.</figcaption>
+          </figure>
+
+          <h3>Aktualisierung mit Rückweg</h3>
+          <p>Auf der internen Festplatte richtet TheoVDR zwei getrennte Startplätze ein. Neue Versionen prüft die Box vor dem Einspielen anhand einer digitalen Ed25519-Signatur und installiert niemals selbstständig eine ältere Fassung. Nach einer Aktualisierung startet das System in einen 15-minütigen Probebetrieb und bestätigt den neuen Stand erst nach fehlerfreiem Lauf und sauberem Neustart. Schlägt der Start fehl, fällt die Box automatisch auf den bisherigen Startplatz zurück. Eine lokal gesicherte Firmware der HD-Karte bleibt bei Aktualisierungen erhalten.</p>
+        </div>
+      </section>
+
+      <section id="ausprobieren" class="band" aria-labelledby="h-ausprobieren">
+        <div class="band-label">
+          <h2 id="h-ausprobieren">Ohne Installation ausprobieren</h2>
+        </div>
+
+        <div class="content">
+          <p>Sie testen TheoVDR direkt von einem USB-Stick im Arbeitsspeicher, ohne Ihre vorhandene Festplatte zu verändern. Erst wenn Sie ausdrücklich installieren, fragt der Assistent nach einer Sicherung und verlangt zwei getrennte Bestätigungen.</p>
+
+          <ol class="steps">
+            <li>
+              <div class="step-body">
+                <p><span class="step-title">USB-Abbild und Prüfsumme laden.</span> Laden Sie <a href="https://github.com/torsten-liermann/theovdr/releases/latest/download/theovdr-1.0.3-usb.img"><code>theovdr-1.0.3-usb.img</code></a> mit 129 MB sowie die zugehörige Prüfsummendatei <a href="https://github.com/torsten-liermann/theovdr/releases/latest/download/SHA256SUMS"><code>SHA256SUMS</code></a> herunter und prüfen Sie die SHA-256-Prüfsumme.</p>
+              </div>
+            </li>
+            <li>
+              <div class="step-body">
+                <p><span class="step-title">USB-Stick beschreiben.</span> Nutzen Sie einen leeren USB-Stick mit mindestens 256 MB, empfohlen ab 1 GB. Schreiben Sie das Abbild unter Windows mit Rufus im Modus DD-Abbild oder balenaEtcher, unter macOS mit balenaEtcher oder <code>dd</code> und unter Linux mit <code>dd</code>. Alle vorhandenen Daten auf diesem Stick werden überschrieben.</p>
+              </div>
+            </li>
+            <li>
+              <div class="step-body">
+                <p><span class="step-title">Vom USB-Stick starten.</span> Schalten Sie die ReelBox Avantgarde II aus, stecken Sie den USB-Stick ein und schalten Sie das Gerät wieder ein. Öffnen Sie beim Start das BIOS-Bootmenü und wählen Sie den USB-Stick. Für die Hauptplatine Kontron KT690/mITX nennt das Kontron-Handbuch <kbd>F11</kbd> für das Bootmenü und <kbd>Entf</kbd> für das BIOS-Setup. Auf der geprüften Box öffnet F11 das Bootmenü. Für die ältere Kontron 986LCD-M/mITX ist die Taste offen. Achten Sie auf die Einblendung am VGA-Ausgang.</p>
+              </div>
+            </li>
+            <li>
+              <div class="step-body">
+                <p><span class="step-title">Im Arbeitsspeicher testen.</span> Nach drei Sekunden oder einem Druck auf <kbd>Enter</kbd> öffnet sich das USB-Startmenü. Alle internen Festplatten bleiben strikt schreibgeschützt. Wählen Sie Punkt 1, um TheoVDR vom USB-Stick auszuprobieren. Die Bedienung erfolgt per Tastatur am VGA-Ausgang oder mit der Reel-Fernbedienung, sobald eine geprüfte HD-Karten-Firmware gefunden wurde.</p>
+              </div>
+            </li>
+            <li>
+              <div class="step-body">
+                <p><span class="step-title">Vor einer Installation sichern.</span> Möchten Sie danach auf die interne Festplatte installieren, wählen Sie Punkt 2 im USB-Startmenü. Der Assistent erkennt leere Platten, Original-ReelBox-Software, BM2LTS, Entwicklungsversion 378 sowie gespeicherte Aufnahmen und bietet vorab ein komprimiertes Sicherungsabbild auf einen zweiten USB-Datenträger an.</p>
+              </div>
+            </li>
+            <li>
+              <div class="step-body">
+                <p><span class="step-title">Zweimal bestätigen.</span> Vor jedem Schreibzugriff auf die interne Festplatte zeigt der Assistent zwei getrennte Sicherheitsabfragen, bei denen Abbrechen vorausgewählt ist. Erst nach doppelter Bestätigung richtet er die Start- und Archivpartition ein und prüft alle geschriebenen Dateien per SHA-256.</p>
+              </div>
+            </li>
+          </ol>
+
+          <p>Das Ausprobieren vom Stick ist an einer echten Box geprüft, Sicherung und Installation bisher nur im Emulator. Die bebilderte Schritt-für-Schritt-Anleitung mit allen Befehlen liegt in <a href="https://github.com/torsten-liermann/theovdr/blob/main/docs/INSTALLATION.md">docs/INSTALLATION.md auf GitHub</a>.</p>
+        </div>
+      </section>
+
+      <section id="hardware" class="band" aria-labelledby="h-hardware">
+        <div class="band-label">
+          <h2 id="h-hardware">Geprüfte und ungeprüfte Hardware</h2>
+        </div>
+
+        <div class="content">
+          <p>Bisher lief TheoVDR im Dauerbetrieb auf genau einer ReelBox Avantgarde II. Weitere Ausstattungen sind aus Quellen oder Laborläufen vorbereitet, am echten Gerät jedoch noch ungeprüft.</p>
+
+          <table class="data-table">
+            <caption class="sr-only">Prüfstand nach Hardware-Bestandteil</caption>
+            <thead>
+              <tr>
+                <th scope="col" class="col-hw-part">Bestandteil</th>
+                <th scope="col" class="col-hw-spec">Ausstattung</th>
+                <th scope="col">Prüfstand</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Hauptplatine, CPU und RAM</th>
+                <td data-label="Ausstattung">ReelBox Avantgarde II mit Kontron KT690/mITX, AMD RS690 und SB600, PCI <code>1002:7910</code>, AMD Mobile Sempron 3700+ mit 1 Kern, 4 GB RAM</td>
+                <td data-label="Prüfstand">Auf einer einzelnen Box im Dauerbetrieb geprüft</td>
+              </tr>
+              <tr>
+                <th scope="row">HD-Karte</th>
+                <td data-label="Ausstattung">Reel eHD, Micronas DeCypher 8100, PCI <code>1905:8100</code>, 720p50 über HDMI mit PCM-Ton</td>
+                <td data-label="Prüfstand">Auf einer Box geprüft, lokale Firmware erforderlich</td>
+              </tr>
+              <tr>
+                <th scope="row">Frontpanel und Fernbedienung</th>
+                <td data-label="Ausstattung">Seriell an <code>/dev/ttyS1</code>, originale Reel-Fernbedienung und Fronttasten</td>
+                <td data-label="Prüfstand">Auf einer Box geprüft</td>
+              </tr>
+              <tr>
+                <th scope="row">Kabelempfang</th>
+                <td data-label="Ausstattung">Interner NetCeiver mit drei DVB-C-Tunern</td>
+                <td data-label="Prüfstand">Auf einer Box geprüft</td>
+              </tr>
+              <tr>
+                <th scope="row">Interne Festplatte</th>
+                <td data-label="Ausstattung">SATA-Festplatte mit Startpartition FAT16 und Archivpartition ext4</td>
+                <td data-label="Prüfstand">Auf einer Box geprüft</td>
+              </tr>
+              <tr>
+                <th scope="row">USB-Start und Installation</th>
+                <td data-label="Ausstattung">Bootfähiges USB-Abbild 1.0.3 mit Sicherung und doppelter Bestätigung</td>
+                <td data-label="Prüfstand">Start und Fernsehen vom Stick auf einer Box geprüft, Sicherung und Installation nur im Emulator</td>
+              </tr>
+              <tr>
+                <th scope="row">Ältere Hauptplatine</th>
+                <td data-label="Ausstattung">Kontron 986LCD-M/mITX, Intel 945GM, PCI <code>8086:27a0</code>, Frontpanel an <code>/dev/ttyS2</code>, Intel-Treiber enthalten</td>
+                <td data-label="Prüfstand">Aus Quellen belegt, am Gerät ungeprüft</td>
+              </tr>
+              <tr>
+                <th scope="row">Satellit und Antenne</th>
+                <td data-label="Ausstattung">DVB-S, DVB-S2 und DVB-T im NetCeiver</td>
+                <td data-label="Prüfstand">DVB-S und DVB-S2 im Labor-Simulator geprüft, am Gerät ungeprüft</td>
+              </tr>
+              <tr>
+                <th scope="row">Betrieb ohne HD-Karte</th>
+                <td data-label="Ausstattung">Modus "Nur Netzwerk" mit Weboberfläche, M3U, XMLTV, Timern und Aufnahmen</td>
+                <td data-label="Prüfstand">Ohne HDMI-Ausgabe vorgesehen</td>
+              </tr>
+              <tr>
+                <th scope="row">Avantgarde III und NetClient 2</th>
+                <td data-label="Ausstattung">Intel CE4100, PCI <code>8086:0709</code></td>
+                <td data-label="Prüfstand">Nicht unterstützt, wird erkannt und gemeldet</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <p>Weicht Ihre Box von der geprüften Ausstattung ab, meldet TheoVDR das beim Start im USB-Menü und in der Weboberfläche. Für Fehlerberichte erzeugt das System einen technischen Diagnosebericht ohne IP-Adressen, MAC-Adressen, Seriennummern, Aufnahmenamen oder Kennwörter. Einzelheiten stehen in <a href="https://github.com/torsten-liermann/theovdr/blob/main/docs/HARDWARE.md">docs/HARDWARE.md auf GitHub</a>.</p>
+        </div>
+      </section>
+
+      <section id="grenzen" class="band" aria-labelledby="h-grenzen">
+        <div class="band-label">
+          <h2 id="h-grenzen">Was nicht geht oder fehlt</h2>
+        </div>
+
+        <div class="content">
+          <h3>Firmware der HD-Karte</h3>
+          <p>Die proprietäre Firmware der HD-Karte Micronas DeCypher 8100, Dateiname <code>linux.bin</code> oder <code>karte.bin</code> mit 6.581.368 Byte, fehlt aus Urheber- und Lizenzgründen im Repository und im öffentlichen USB-Abbild.</p>
+          <p>Beim Start vom USB-Stick sucht der Assistent rein lesend auf einer vorhandenen Installation der Box nach dieser Datei, also unter Original-ReelBox-Software, BM2LTS oder Entwicklungsversion 378, und prüft ihre SHA-256-Prüfsumme. Ist auf der Box keine alte Installation mehr vorhanden, kopieren Sie eine eigene, lokal gesicherte <code>linux.bin</code> nach dem Beschreiben in das Hauptverzeichnis der Partition <code>VDR_USB</code> auf dem USB-Stick.</p>
+          <p>Findet der Assistent eine geprüfte Firmware, sichert er sie lokal auf der Box für die HDMI-Ausgabe. Findet er keine, startet TheoVDR automatisch im Betrieb "Nur Netzwerk". Fernsehen, Radio, Programmübersicht, Timer und Aufnahmen funktionieren dann im Browser, über M3U und über XMLTV, jedoch ohne Fernsehbild am HDMI-Ausgang.</p>
+
+          <h3>Weitere Grenzen und offene Prüfungen</h3>
+          <ul class="plain-list">
+            <li><strong>Einzelnes Prüfgerät.</strong> Bisher wurde nur eine einzige ReelBox Avantgarde II mit Kontron KT690/mITX, eHD-Karte und drei DVB-C-Tunern am Gerät getestet.</li>
+            <li><strong>Installation vom Stick am Gerät offen.</strong> Sicherung und Installation liefen bisher nur im Emulator. Offen ist auch die Bootmenü-Taste der älteren Kontron 986LCD-M/mITX.</li>
+            <li><strong>Kein Praxistest für 986LCD-M und Satellit.</strong> Ältere Avantgarde-Hauptplatinen sowie DVB-S, DVB-S2 und DVB-T im NetCeiver wurden noch nicht an echter Hardware geprüft.</li>
+            <li><strong>Keine Unterstützung für Avantgarde III und NetClient 2.</strong> Geräte mit Intel CE4100 nutzen eine andere Architektur ohne PCI-HD-Karte und laufen nicht mit TheoVDR.</li>
+            <li><strong>Verschlüsselte Sender.</strong> Verschlüsselte Programme sind gekennzeichnet und benötigen ein passendes CI-Modul mit Smartcard. Ein Modul im NetCeiver wird erkannt, die Entschlüsselung ist noch nicht geprüft.</li>
+            <li><strong>Keine kommerziellen Senderlogos und kein Fernwartungszugang.</strong> Markenlogos kommerzieller Sender sind aus Lizenzgründen nicht enthalten. Öffentliche Abbilder enthalten keinen SSH-Zugang.</li>
+            <li><strong>Neuanlage bei Originalsoftware und BM2LTS.</strong> Bei einer Installation über Original-ReelBox-Software oder BM2LTS richtet der Assistent die Festplatte neu ein. Nur bei Entwicklungsversion 378 bleibt die Archivpartition mit Aufnahmen direkt erhalten.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="fernbedienung" class="band" aria-labelledby="h-fernbedienung">
+        <div class="band-label">
+          <h2 id="h-fernbedienung">Tasten der Fernbedienung</h2>
+        </div>
+
+        <div class="content">
+          <p>TheoVDR verwendet die originale Reel-Fernbedienung. Die vier Farbtasten öffnen im Fernsehbild direkt die vier wichtigsten Listen und übernehmen in Menüs die unten eingeblendete Funktion.</p>
+
+          <table class="data-table">
+            <caption>Die vier Farbtasten</caption>
+            <thead>
+              <tr>
+                <th scope="col" class="col-key">Farbtaste</th>
+                <th scope="col" class="col-live">Im Fernsehbild</th>
+                <th scope="col">Im Menü und in Listen</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row" class="color-key-cell"><span class="color-swatch swatch-red" aria-hidden="true"></span>Rot</th>
+                <td data-label="Im Fernsehbild">Aufnahmen öffnen</td>
+                <td data-label="Im Menü und in Listen">In der Programmübersicht Sendung zur Aufnahme vormerken, sonst laut unterem Bildrand</td>
+              </tr>
+              <tr>
+                <th scope="row" class="color-key-cell"><span class="color-swatch swatch-green" aria-hidden="true"></span>Grün</th>
+                <td data-label="Im Fernsehbild">Programmübersicht öffnen</td>
+                <td data-label="Im Menü und in Listen">In der Programmübersicht früher, in der Ersteinrichtung weiter, sonst laut unterem Bildrand</td>
+              </tr>
+              <tr>
+                <th scope="row" class="color-key-cell"><span class="color-swatch swatch-yellow" aria-hidden="true"></span>Gelb</th>
+                <td data-label="Im Fernsehbild">Kanalliste öffnen</td>
+                <td data-label="Im Menü und in Listen">In der Programmübersicht später, im Archiv löschen, sonst laut unterem Bildrand</td>
+              </tr>
+              <tr>
+                <th scope="row" class="color-key-cell"><span class="color-swatch swatch-blue" aria-hidden="true"></span>Blau</th>
+                <td data-label="Im Fernsehbild">Timerliste öffnen</td>
+                <td data-label="Im Menü und in Listen">In der Programmübersicht zu 20:15 Uhr springen, sonst laut unterem Bildrand</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <table class="data-table">
+            <caption>Weitere wichtige Tasten</caption>
+            <thead>
+              <tr>
+                <th scope="col" class="col-key">Taste</th>
+                <th scope="col" class="col-live">Im Fernsehbild</th>
+                <th scope="col">Im Menü und in Listen</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><kbd>Hoch</kbd>, <kbd>Runter</kbd>, <kbd>CH+</kbd>, <kbd>CH-</kbd></th>
+                <td data-label="Im Fernsehbild">Sender umschalten</td>
+                <td data-label="Im Menü und in Listen">Zeile nach oben oder unten bewegen</td>
+              </tr>
+              <tr>
+                <th scope="row"><kbd>Links</kbd>, <kbd>Rechts</kbd>, <kbd>VOL+</kbd>, <kbd>VOL-</kbd></th>
+                <td data-label="Im Fernsehbild">Sendergruppe wechseln oder Lautstärke ändern</td>
+                <td data-label="Im Menü und in Listen">Seite blättern oder Einstellung ändern</td>
+              </tr>
+              <tr>
+                <th scope="row"><kbd>OK</kbd>, <kbd>Exit</kbd></th>
+                <td data-label="Im Fernsehbild">Senderinfo einblenden oder Einblendung schließen</td>
+                <td data-label="Im Menü und in Listen">Auswahl bestätigen oder einen Schritt zurück</td>
+              </tr>
+              <tr>
+                <th scope="row"><kbd>0</kbd> bis <kbd>9</kbd></th>
+                <td data-label="Im Fernsehbild">Sendernummer direkt wählen, <kbd>0</kbd> springt zum vorigen Sender</td>
+                <td data-label="Im Menü und in Listen">Nummerierten Menüpunkt direkt wählen</td>
+              </tr>
+              <tr>
+                <th scope="row"><kbd>Menü</kbd>, <kbd>Setup</kbd></th>
+                <td data-label="Im Fernsehbild">Hauptmenü oder Einstellungen öffnen</td>
+                <td data-label="Im Menü und in Listen">Menü schließen</td>
+              </tr>
+              <tr>
+                <th scope="row"><kbd>EPG</kbd>, <kbd>?</kbd></th>
+                <td data-label="Im Fernsehbild">Programmübersicht oder Sendungsinfo öffnen</td>
+                <td data-label="Im Menü und in Listen">Beschreibung zur gewählten Sendung anzeigen</td>
+              </tr>
+              <tr>
+                <th scope="row"><kbd>Aufnahme</kbd>, <kbd>Stopp</kbd></th>
+                <td data-label="Im Fernsehbild">Sofortaufnahme starten oder Wiedergabe beenden</td>
+                <td data-label="Im Menü und in Listen">In der Programmübersicht Sendung zur Aufnahme vormerken</td>
+              </tr>
+              <tr>
+                <th scope="row"><kbd>Uhr</kbd>, <kbd>PVR</kbd>, <kbd>Text</kbd></th>
+                <td data-label="Im Fernsehbild">Timerliste, Aufnahmearchiv oder Videotext öffnen</td>
+                <td data-label="Im Menü und in Listen">Direktaufruf der jeweiligen Funktion</td>
+              </tr>
+              <tr>
+                <th scope="row"><kbd>Audio</kbd>, <kbd>Power</kbd></th>
+                <td data-label="Im Fernsehbild">Tonspur wechseln oder Box geordnet ausschalten</td>
+                <td data-label="Im Menü und in Listen">Keine gesonderte Menüfunktion</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="grundlagen" class="band" aria-labelledby="h-grundlagen">
+        <div class="band-label">
+          <h2 id="h-grundlagen">Worauf TheoVDR aufbaut</h2>
+        </div>
+
+        <div class="content">
+          <p>TheoVDR baut auf der langjährigen Arbeit der VDR- und ReelBox-Gemeinschaft auf und kombiniert diese freien Projekte auf einem gewöhnlichen Debian-12-Unterbau mit Linux-Kernel 6.1, BusyBox, SYSLINUX und einem minimalen LGPL-FFmpeg-Werkzeug.</p>
+
+          <dl class="credits">
+            <div class="credit-row">
+              <dt><a href="https://www.tvdr.de/">VDR 2.8.4, Video Disk Recorder</a></dt>
+              <dd>Klaus Schmidinger. Kernprogramm für Empfang, Timer, Aufnahmen und Oberfläche.</dd>
+            </div>
+            <div class="credit-row">
+              <dt><a href="https://github.com/vdr-projects/vdr-plugin-reelbox">vdr-plugin-reelbox</a></dt>
+              <dd>VDR-Gemeinschaft. Ausgabe-Plugin für die HD-Karte der ReelBox Avantgarde II.</dd>
+            </div>
+            <div class="credit-row">
+              <dt><a href="https://github.com/pbiering/ReelBoxNG">ReelBoxNG</a></dt>
+              <dd>Peter Bieringer, <code>pbiering</code>. Schnittstellen-Header der HD-Karte sowie Hardware- und Skript-Referenzen.</dd>
+            </div>
+            <div class="credit-row">
+              <dt><a href="https://github.com/vdr-projects/vdr-plugin-mcli">vdr-plugin-mcli</a></dt>
+              <dd>BayCom, Reel Multimedia und VDR-Gemeinschaft. Anbindung des internen NetCeiver an VDR.</dd>
+            </div>
+            <div class="credit-row">
+              <dt><a href="http://www.baycom.de/hardware/netceiver/">libnetceiver</a></dt>
+              <dd>BayCom und Reel Multimedia. Basisbibliothek für den NetCeiver-Empfang.</dd>
+            </div>
+            <div class="credit-row">
+              <dt><a href="https://gitlab.com/kamel5/tvguide">tvguide 1.3.14</a></dt>
+              <dd>Louis Braun, <code>kamel5</code> und VDR-Gemeinschaft. Programmübersicht im Zeitraster.</dd>
+            </div>
+            <div class="credit-row">
+              <dt><a href="https://github.com/vdr-projects/vdr-plugin-epgsearch">epgsearch 2.4.7</a></dt>
+              <dd>Christian Wieninger. Suchtimer und Konfliktprüfung.</dd>
+            </div>
+            <div class="credit-row">
+              <dt><a href="https://github.com/vdr-projects/vdr-plugin-osdteletext">osdteletext 2.4.0</a></dt>
+              <dd>Marcel Wiesweg, Peter Bieringer und VDR-Gemeinschaft. Videotext am Fernseher.</dd>
+            </div>
+            <div class="credit-row">
+              <dt><a href="https://github.com/rofafor/vdr-plugin-femon">femon 2.4.0</a></dt>
+              <dd>Rolf Ahrenberg. Signal- und Empfangsanzeige.</dd>
+            </div>
+            <div class="credit-row">
+              <dt><a href="https://github.com/vdr-projects/vdr-plugin-streamdev">streamdev</a></dt>
+              <dd>Sascha Volkenandt, Frank Schmirler und VDR-Gemeinschaft. Netzwerk-Streaming im Heimnetz.</dd>
+            </div>
+            <div class="credit-row">
+              <dt><a href="https://github.com/suborb/reelvdr">Ursprüngliche Reel-Software, ReelVDR</a></dt>
+              <dd>Reel Multimedia AG. Historische Hardware-, Frontpanel- und Geräte-Referenz für die ReelBox Avantgarde.</dd>
+            </div>
+          </dl>
+
+          <p>Alle Bestandteile, Lizenzen, Debian-Pakete und Prüfsummen stehen in <a href="https://github.com/torsten-liermann/theovdr/blob/main/LIZENZEN-UND-QUELLEN.md">LIZENZEN-UND-QUELLEN.md auf GitHub</a>.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer id="rechtliches" class="band">
+      <div class="band-label">
+        <h2>Lizenz und Hinweise</h2>
+      </div>
+
+      <div class="content">
+        <ul class="footer-links">
+          <li><a href="https://github.com/torsten-liermann/theovdr/blob/main/LICENSE">Lizenz GPL-2.0</a></li>
+          <li><a href="https://github.com/torsten-liermann/theovdr">Quelltext auf GitHub</a></li>
+          <li><a href="https://github.com/torsten-liermann/theovdr/issues">Fehler melden</a></li>
+          <li><a href="https://www.liermann-it.de/impressum/">Impressum</a></li>
+          <li><a href="https://www.liermann-it.de/datenschutz/">Datenschutz</a></li>
+        </ul>
+
+        <p class="footer-meta">Eigenentwicklungen von TheoVDR stehen unter der GNU General Public License v2.0. Eingebundene Drittkomponenten behalten ihre jeweiligen freien Lizenzen. Diese Webseite nutzt die selbst ausgelieferte Schrift Atkinson Hyperlegible Next unter der <a href="fonts/OFL-Atkinson-Hyperlegible-Next.txt">SIL Open Font License 1.1</a> und arbeitet ohne JavaScript, ohne Cookies und ohne fremde Server.</p>
+
+        <div class="english-summary" lang="en">
+          <h3>English summary</h3>
+          <p>TheoVDR 1.0.3 is a standalone Debian 12 and VDR 2.8.4 system for the ReelBox Avantgarde II. It boots into memory from a 129 MB USB image without changing the internal hard disk. So far it has been tested on a single ReelBox Avantgarde II with a Kontron KT690/mITX board, an eHD card, and three DVB-C tuners. Real-device testing of the USB installer is still pending, and proprietary eHD firmware is not bundled. Read the <a href="https://github.com/torsten-liermann/theovdr#english-summary">English summary in the README on GitHub</a>.</p>
+        </div>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>
