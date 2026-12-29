@@ -108,6 +108,7 @@ private:
     // Software update state (TV confirmation required!)
     struct UpdateUiState {
         bool loaded = false;
+        bool checking = false;
         bool available = false;
         bool canInstall = false;
         bool running = false;
@@ -117,6 +118,12 @@ private:
         std::string activeSlot;
         std::string freeSlot;
         std::string blockedReason;
+        std::string checkState;   // "ok", "error", "unverified"
+        std::string checkError;
+        std::string lastCheck;
+        std::string lastSuccess;
+        std::string failedSince;
+        std::string checkHint;
         std::vector<std::string> changes;
         int choice = 0; // 0 = Nein (Spaeter), 1 = Ja (Installieren)
         std::string statusMsg;
@@ -140,7 +147,7 @@ private:
     void RefreshNetworkInfo(bool force);
     void EnterStep(int newStep);
     void StartFactoryReset();
-    void RefreshSoftwareUpdateInfo();
+    void RefreshSoftwareUpdateInfo(bool forceRefresh);
     void StartConfirmedSoftwareUpdate();
 
     void Draw();

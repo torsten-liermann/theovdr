@@ -1,10 +1,32 @@
 {
   "schema": 1,
-  "stand": "2026-12-28",
+  "stand": "2026-12-29",
   "kanal": "stabil",
   "hinweis": "Oeffentliche Software-Releases enthalten niemals die proprietaere HD-Karten-Firmware karte.bin. Aktualisierungen uebernehmen die vorhandene karte.bin von der Box und bringen den zugehoerigen GPL-Quelltext-Tarball im selben Release mit.",
-  "aktuell": "1.0.3",
+  "aktuell": "1.0.4",
   "versionen": [
+    {
+      "version": "1.0.4",
+      "datum": "2026-12-29",
+      "aenderungen": [
+        "DNS-Namensaufloesung korrigiert (/etc/nsswitch.conf: hosts: files dns), atomare /etc/resolv.conf-Aktualisierung bei DHCP-Wechseln, Happy-Eyeballs-Fallback ohne IPv6, SNTP-Zeitabgleich ueber Hostnamen sowie defekten BusyBox-wget-Symlink entfernt",
+        "Ehrliche Aktualisierungsanzeige in TV-Dialog und Web-App: nur ein erfolgreich Ed25519-signierter Abruf ergibt aktuell; Fehler zeigen seit wann, Ursache und Abhilfe; Erneut pruefen ruft frisch ab und aktualisiert last-check.json",
+        "Kartenwaechter (reelbox Patch 14): verwirft verschluesselte Video-TS-Pakete ohne Entschluesselung, verhindert Watchdog Stufe 1 ohne Bilddaten; einmalige deutsche TV-Meldung abgestimmt aus mcli/VDR",
+        "CI-Module/CAM-Bedienung (Einstellungen -> CAM, Oberer/Unterer Schacht, Auto-Refresh, Reset auch bei leerem Schacht, Web-App-Statuskarte) sowie logread im USB-System und in Diagnoseberichten; verlustfreies USB-Upgrade 1.0.3 -> 1.0.4"
+      ],
+      "abbild": {
+        "url": "https://github.com/torsten-liermann/theovdr/releases/download/v1.0.4/theovdr-1.0.4-public.zst",
+        "sig_url": "https://github.com/torsten-liermann/theovdr/releases/download/v1.0.4/theovdr-1.0.4-public.zst.sig",
+        "sha256": "ef63b53af598fb08118213be5a31da342cdbcc726c22c7dfd59990118ff1b9d9",
+        "groesse_bytes": 24821167,
+        "enthaelt_karte_bin": false
+      },
+      "quellen_gpl": {
+        "url": "https://github.com/torsten-liermann/theovdr/releases/download/v1.0.4/theovdr-1.0.4-quellen.tar.xz",
+        "sha256": "58277b0d4f6ca34e65e6d9b5ba699a032a6567ffecf5e5b109d36a25d642f284",
+        "groesse_bytes": 5881720
+      }
+    },
     {
       "version": "1.0.3",
       "datum": "2026-12-28",

@@ -269,14 +269,34 @@ func performInstall(opts InstallOptions) (InstallResult, error) {
 		return res, err
 	}
 
-	upgrade378 := opts.Preserve378Data && opts.TargetDisk.Has378DualLayout &&
+	upgradeInstalled := opts.Preserve378Data && opts.TargetDisk.DetectedOS == "installiert" &&
+		opts.TargetDisk.Has378DualLayout &&
 		len(opts.TargetDisk.Partitions) >= 2 &&
 		opts.TargetDisk.Partitions[0].FSType == "vfat" &&
 		opts.TargetDisk.Partitions[1].FSType == "ext4" &&
 		strings.EqualFold(opts.TargetDisk.Partitions[1].Label, "AVGARCHIV") &&
 		opts.TargetDisk.Partitions[0].SizeBytes >= 110*1024*1024
 
-	if upgrade378 {
+	upgrade378 := !upgradeInstalled && opts.Preserve378Data && opts.TargetDisk.Has378DualLayout &&
+		len(opts.TargetDisk.Partitions) >= 2 &&
+		opts.TargetDisk.Partitions[0].FSType == "vfat" &&
+		opts.TargetDisk.Partitions[1].FSType == "ext4" &&
+		strings.EqualFold(opts.TargetDisk.Partitions[1].Label, "AVGARCHIV") &&
+		opts.TargetDisk.Partitions[0].SizeBytes >= 110*1024*1024
+
+	if upgradeInstalled {
+		res.Mode = "upgrade-installed"
+		logStep("Aktualisiere bestehende Installation ohne Datenverlust (AVGARCHIV, Aufnahmen, Einstellungen & Kopplungen bleiben erhalten)...")
+		_ = runCmd("blockdev", "--setrw", p1)
+		_ = runCmd("blockdev", "--setrw", p2)
+		if err := writeSyslinuxMBR(disk); err != nil {
+			return res, err
+		}
+		logStep("Aktualisiere SYSLINUX-Bootloader auf Startpartition...")
+		if err := runCmd("syslinux", "-i", p1); err != nil {
+			return res, err
+		}
+	} else if upgrade378 {
 		res.Mode = "upgrade-378"
 		logStep("Uebernehme bestehendes 378-Partitionslayout (Aufnahmen auf AVGARCHIV bleiben erhalten)...")
 		_ = runCmd("blockdev", "--setrw", p1)
@@ -387,12 +407,32 @@ func performInstall(opts InstallOptions) (InstallResult, error) {
 		return res, err
 	}
 
-	logStep("Schreibe A/B-Systemabbilder VDR_A.ZST & VDR_B.ZST und pruefe SHA-256...")
-	if err := copyVerified(sysSrc, filepath.Join(mnt1, "VDR_A.ZST"), sysSHA); err != nil {
-		return res, err
-	}
-	if err := copyVerified(sysSrc, filepath.Join(mnt1, "VDR_B.ZST"), sysSHA); err != nil {
-		return res, err
+	if upgradeInstalled && fileExistsNonEmpty(filepath.Join(mnt1, "VDR_A.ZST")) {
+		// Vorherigen Stand als A/B-Rueckfall in VDR_B.ZST bewahren und neue Version in VDR_A.ZST schreiben.
+		prevPath := filepath.Join(mnt1, "VDR_A.ZST")
+		if fileExistsNonEmpty(filepath.Join(mnt1, "BOOT", "SLOT_B.CFG")) && fileExistsNonEmpty(filepath.Join(mnt1, "VDR_B.ZST")) {
+			prevPath = filepath.Join(mnt1, "VDR_B.ZST")
+		}
+		if prevPath != filepath.Join(mnt1, "VDR_B.ZST") {
+			if prevSHA, _, serr := sha256File(prevPath); serr == nil {
+				logStep("Sichere vorheriges Systemabbild als Rueckfall in VDR_B.ZST...")
+				if cerr := copyVerified(prevPath, filepath.Join(mnt1, "VDR_B.ZST"), prevSHA); cerr != nil {
+					return res, cerr
+				}
+			}
+		}
+		logStep("Schreibe neues Systemabbild nach VDR_A.ZST und pruefe SHA-256...")
+		if err := copyVerified(sysSrc, filepath.Join(mnt1, "VDR_A.ZST"), sysSHA); err != nil {
+			return res, err
+		}
+	} else {
+		logStep("Schreibe A/B-Systemabbilder VDR_A.ZST & VDR_B.ZST und pruefe SHA-256...")
+		if err := copyVerified(sysSrc, filepath.Join(mnt1, "VDR_A.ZST"), sysSHA); err != nil {
+			return res, err
+		}
+		if err := copyVerified(sysSrc, filepath.Join(mnt1, "VDR_B.ZST"), sysSHA); err != nil {
+			return res, err
+		}
 	}
 
 	pairContent := fmt.Sprintf("pair_id=%s\nboot_partuuid=%s\narch_uuid=%s\n", pairID, bootPartUUID, archUUID)

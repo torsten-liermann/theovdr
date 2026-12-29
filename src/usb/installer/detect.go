@@ -610,7 +610,7 @@ func inspectDisk(diskName, usbBootDir string) DiskInspection {
 	switch {
 	case hasTheoBoot && hasAvgArchiv:
 		di.DetectedOS = "installiert"
-		di.DetectedOSLabel = productNameVersion() + " (bestehende A/B-Installation)"
+		di.DetectedOSLabel = prodName + " (bestehende A/B-Installation)"
 		di.Has378DualLayout = true
 	case has378Boot && hasAvgArchiv:
 		di.DetectedOS = "378"

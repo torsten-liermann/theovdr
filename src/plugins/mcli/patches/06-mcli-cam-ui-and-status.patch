@@ -1,0 +1,952 @@
+# Deutsche CI-Modul-Oberflaeche ohne Leerzeilen/UUID, Reset auch fuer leere Schaechte,
+# automatische Aktualisierung, dynamische CAM-Pool-Pflege, SVDRP CAMS fuer Web-App
+# und kurze Meldung bei verschluesseltem Sender ohne passendes Modul.
+diff -ruN --no-dereference a/cam_menu.c b/cam_menu.c
+--- a/cam_menu.c	2025-08-05 17:32:39.000000000 +0200
++++ b/cam_menu.c	2026-12-29 13:49:41.484640552 +0100
+@@ -24,7 +24,19 @@
+ #include "device.h"
+ 
+ #include <vdr/plugin.h>
++#include <algorithm>
++#include <sstream>
+ #include <string.h>
++#include <time.h>
++#include <vector>
++
++static uint64_t CamMonoMs (void)
++{
++	struct timespec ts;
++	clock_gettime (CLOCK_MONOTONIC, &ts);
++	return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) ts.tv_nsec / 1000000ULL;
++}
++
+ 
+ #define TMP_PATH "/tmp"
+ #define TMP_FILE TMP_PATH"/netceiver.conf"
+@@ -56,18 +68,55 @@
+ 
+ class cCamInfo : public cOsdItem {
+ 	public:
+-		cCamInfo(const char *uuid, int slot, const char *info) {
+-			SetText(cString::sprintf ("   %s:\t%s", slot == 0 ? trVDR ("lower slot") : trVDR ("upper slot"), 
+-				                                      info ? info[0] ? info : trVDR ("Error") : trVDR ("No CI-Module")));
+-			if(uuid) strcpy (m_uuid, uuid); else m_uuid[0]=0;
+-			if(info) strcpy (m_info, info); else m_info[0]=0;
+-			m_hascam = (info!=NULL);
++		cCamInfo(const char *uuid, int slot, int status, const char *info) {
++			cString slotLabel;
++			// ReelVDR-Beleg (mcli-1/cam_menu.c:57 & vdr-1.7.28/po/de_DE.po:873-877):
++			// Slot 0 = Unterer Schacht, Slot 1 = Oberer Schacht.
++			if (slot == 1)
++				slotLabel = tr("Upper slot");
++			else if (slot == 0)
++				slotLabel = tr("Lower slot");
++			else
++				slotLabel = cString::sprintf("%s %d", tr("Slot"), slot + 1);
++
++			cString stateText;
++			switch (status) {
++				case DVBCA_CAMSTATE_MISSING:
++					stateText = tr("No module");
++					break;
++				case DVBCA_CAMSTATE_INITIALISING:
++					stateText = tr("Initializing");
++					break;
++				case DVBCA_CAMSTATE_READY:
++					if (info && info[0])
++						stateText = cString::sprintf("%s (%s)", info, tr("ready"));
++					else
++						stateText = tr("ready");
++					break;
++				default:
++					stateText = tr("Error");
++					break;
++			}
++			SetText(cString::sprintf("%s\t%s", *slotLabel, *stateText));
++			if (uuid) {
++				strncpy(m_uuid, uuid, sizeof(m_uuid) - 1);
++				m_uuid[sizeof(m_uuid) - 1] = 0;
++			} else {
++				m_uuid[0] = 0;
++			}
++			if (info) {
++				strncpy(m_info, info, sizeof(m_info) - 1);
++				m_info[sizeof(m_info) - 1] = 0;
++			} else {
++				m_info[0] = 0;
++			}
++			m_status = status;
+ 			m_slot = slot;
+ 		}; // cCamInfo
+ 		int CamMenuOpen (char *iface) {
+ 			isyslog("mcli::%s: Opening CAM Menu at NetCeiver %s Slot %d info %s", __FUNCTION__, m_uuid, m_slot, m_info);
+-			int mmi_session = 0;
+-			if(m_slot != -1 && strlen(m_info)) {
++			int mmi_session = -1;
++			if (CanOpenMenu() && iface && iface[0] && strcmp(iface, "none") != 0) {
+ 				mmi_session = mmi_open_menu_session (m_uuid, iface, 0, m_slot);
+ 				if (mmi_session > 0) {
+ 					sleep (1);
+@@ -80,27 +129,35 @@
+ 			} // if
+ 			return mmi_session;
+ 		}; // CamMenuOpen
+-		virtual void CamReset (char *iface) {
+-			if(CanCamReset())
+-				mmi_cam_reset(m_uuid, iface, 0, m_slot);
+-		}; // CamMenuOpen
+-		virtual bool CanCamReset() {
+-			return (m_slot != -1) && m_hascam;
++		virtual int CamReset (char *iface) {
++			if (!CanCamReset() || !iface || !iface[0] || !strcmp(iface, "none"))
++				return -1;
++			isyslog("mcli::%s: Resetting CAM slot %d on NetCeiver %s (iface=%s)", __FUNCTION__, m_slot, m_uuid, iface);
++			return mmi_cam_reset(m_uuid, iface, 0, m_slot);
++		}; // CamReset
++		virtual bool CanCamReset() const {
++			return (m_slot >= 0) && (m_uuid[0] != 0);
+ 		}; // CanCamReset
++		virtual bool CanOpenMenu() const {
++			return (m_slot >= 0) && (m_status == DVBCA_CAMSTATE_READY) && (m_info[0] != 0);
++		}; // CanOpenMenu
++		const char *Uuid() const { return m_uuid; }
++		int Slot() const { return m_slot; }
++		int Status() const { return m_status; }
+ 		virtual bool MtdPossible() {
+ 			return MtdPossible(m_info);
+ 		}; // MtdPossible
+ 		static bool MtdPossible(const char *info) {
+ 			if(info && strlen(info))
+-				if (strncmp(info, "Alpha", 5) == 0 
+-                                    || strncmp(info, "easy.TV", 7) == 0
+-                                    || strncmp(info, "Power", 5) == 0
+-                                   )
++				if (strncmp(info, "Alpha", 5) == 0
++				    || strncmp(info, "easy.TV", 7) == 0
++				    || strncmp(info, "Power", 5) == 0
++				   )
+ 					return true;
+ 			return false;
+ 		}; // MtdPossible
+ 	protected:
+-		bool m_hascam;
++		int m_status;
+ 		char m_uuid[UUID_SIZE];
+ 		int m_slot;
+ 		char m_info[MMI_TEXT_LENGTH];
+@@ -282,15 +339,13 @@
+ 		cString m_statestr;
+ }; // cNCUpdate
+ 
+-cCamMenu::cCamMenu (cmdline_t * cmd) 
+-#if APIVERSNUM < 10700
+-: cOsdMenu (trVDR ("Common Interface"), 18)
+-#else
+-: cOsdMenu (trVDR ("Common Interface"), 23)
+-#endif
++cCamMenu::cCamMenu (cmdline_t * cmd)
++: cOsdMenu (tr ("Common Interface"), 22)
+ {
+-	NCUpdate=NULL;
++	SetMenuCategory (mcSetupCam);
++	NCUpdate = NULL;
+ 	m_cmd = cmd;
++	m_cam_mmi = NULL;
+ 	inCamMenu = false;
+ 	inMMIBroadcastMenu = false;
+ 	inputRequested = eInputNone;
+@@ -299,14 +354,19 @@
+ 	pinCounter = 0;
+ 	alreadyReceived = false;
+ 	mmi_session = -1;
++	m_lastCheckMs = CamMonoMs ();
+ 	SetNeedsFastResponse (true);
+ 	CamFind ();
++	UpdateHelpKeys ();
+ }
+ 
+-cCamMenu::cCamMenu (cmdline_t * cmd, mmi_info_t * mmi_info):cOsdMenu (trVDR ("Common Interface"), 18)
++cCamMenu::cCamMenu (cmdline_t * cmd, mmi_info_t * mmi_info)
++: cOsdMenu (tr ("Common Interface"), 22)
+ {
+-	NCUpdate=NULL;
++	SetMenuCategory (mcSetupCam);
++	NCUpdate = NULL;
+ 	m_cmd = cmd;
++	m_cam_mmi = NULL;
+ 	inCamMenu = false;
+ 	inMMIBroadcastMenu = false;
+ 	inputRequested = eInputNone;
+@@ -315,53 +375,64 @@
+ 	pinCounter = 0;
+ 	alreadyReceived = false;
+ 	mmi_session = -1;
++	m_lastCheckMs = CamMonoMs ();
+ 	SetNeedsFastResponse (true);
+ 	mmi_session = CamMenuOpen (mmi_info);
++	UpdateHelpKeys ();
+ }
+ 
+-
+ cCamMenu::~cCamMenu ()
+ {
+ 	CamMenuClose (mmi_session);
++	mmi_session = -1;
+ }
+ 
+ void cCamMenu::OpenCamMenu ()
+ {
+ 	bool timeout = true;
+-	cCamInfo *item = dynamic_cast<cCamInfo *>(Get(currentSelected));
+-	mmi_session = item ? item->CamMenuOpen (m_cmd->iface) : 0;
++	cCamInfo *item = dynamic_cast<cCamInfo *>(Get(Current()));
++	if (!item || !item->CanOpenMenu())
++		return;
++	mmi_session = item->CamMenuOpen (m_cmd->iface);
++	if (mmi_session <= 0) {
++		mmi_session = -1;
++		Skins.Message(mtError, trVDR("Can't open CAM menu!"));
++		return;
++	}
+ 	char buf2[MMI_TEXT_LENGTH * 2];
+-	printf ("mmi_session: %d\n", mmi_session);
+-	if (mmi_session > 0) {
+-		Clear ();
+-		Skins.Message(mtWarning, trVDR("Opening CAM menu..."));
+-		inCamMenu = true;
+-		time_t t = time (NULL);
+-		while ((time (NULL) - t) < CAMMENU_TIMEOUT) {
+-			memset(buf2, 0, sizeof(buf2));
+-			// receive the CAM MENU
+-			if (CamMenuReceive (mmi_session, buf, MMI_TEXT_LENGTH) > 0) {
+-				cCharSetConv conv = cCharSetConv ("ISO-8859-1", "UTF-8");
+-				conv.Convert (buf, buf2, MMI_TEXT_LENGTH * 2);
+-				char *saveptr = NULL;
+-				char *ret = strtok_r (buf2, "\n", &saveptr);
+-				if (ret) {
+-					Add (new cOsdItem (ret));
+-					while (ret != NULL) {
+-						ret = strtok_r (NULL, "\n", &saveptr);
+-						if (ret)
+-							Add (new cOsdItem (ret));
+-					}
++	Clear ();
++	Skins.Message(mtStatus, trVDR("Opening CAM menu..."));
++	inCamMenu = true;
++	UpdateHelpKeys ();
++	time_t t = time (NULL);
++	while ((time (NULL) - t) < CAMMENU_TIMEOUT) {
++		memset(buf2, 0, sizeof(buf2));
++		if (CamMenuReceive (mmi_session, buf, MMI_TEXT_LENGTH) > 0) {
++			cCharSetConv conv = cCharSetConv ("ISO-8859-1", "UTF-8");
++			conv.Convert (buf, buf2, MMI_TEXT_LENGTH * 2);
++			char *saveptr = NULL;
++			char *ret = strtok_r (buf2, "\n", &saveptr);
++			if (ret) {
++				Add (new cOsdItem (ret));
++				while (ret != NULL) {
++					ret = strtok_r (NULL, "\n", &saveptr);
++					if (ret)
++						Add (new cOsdItem (ret));
+ 				}
+-				timeout = false;
+-				break;
+ 			}
++			timeout = false;
++			break;
+ 		}
+ 	}
+-	if (mmi_session && timeout) {
+-		printf ("%s: Error\n", __PRETTY_FUNCTION__);
+-		Clear ();
+-		Add (new cOsdItem (trVDR ("Error")));
++	Skins.Message(mtStatus, NULL);
++	if (timeout) {
++		CamMenuClose (mmi_session);
++		mmi_session = -1;
++		inCamMenu = false;
++		Skins.Message(mtError, trVDR("Can't open CAM menu!"));
++		CamFind ();
++		UpdateHelpKeys ();
++		return;
+ 	}
+ 	Display ();
+ }
+@@ -413,59 +484,104 @@
+ 	Display ();
+ }
+ 
++std::string cCamMenu::BuildCamSnapshot ()
++{
++	std::ostringstream oss;
++	netceiver_info_list_t *nc_list = nc_get_list ();
++	nc_lock_list ();
++	if (nc_list) {
++		oss << nc_list->nci_num << ";";
++		for (int n = 0; n < nc_list->nci_num; n++) {
++			netceiver_info_t *nci = nc_list->nci + n;
++			std::vector<int> order;
++			for (int i = 0; i < nci->cam_num && i < CA_MAX_SLOTS; i++)
++				order.push_back(i);
++			std::sort(order.begin(), order.end(), [nci](int a, int b) {
++				return nci->cam[a].slot > nci->cam[b].slot;
++			});
++			oss << nci->uuid << ":" << order.size() << "[";
++			for (int idx : order) {
++				const cam_info_t &c = nci->cam[idx];
++				oss << (int)c.slot << "," << (int)c.status << "," << (int)c.flags << "," << c.menu_string << "|";
++			}
++			oss << "]";
++		}
++	}
++	nc_unlock_list ();
++	return oss.str ();
++}
++
++void cCamMenu::UpdateHelpKeys ()
++{
++	if (inCamMenu || NCUpdate) {
++		SetHelp (NULL, NULL, NULL, NULL);
++		return;
++	}
++	bool MtdModified = false;
++	for (cOsdItem *i = First(); i; i = Next(i)) {
++		cCamMtd *m = dynamic_cast<cCamMtd *>(i);
++		if (m && m->MtdModified())
++			MtdModified = true;
++	}
++	cCamInfo *info = dynamic_cast<cCamInfo *>(Get(Current()));
++	const char *red = MtdModified ? tr("Save") : ((info && info->CanOpenMenu()) ? tr("Menu") : NULL);
++	const char *yellow = (info && info->CanCamReset()) ? tr("Reset") : NULL;
++	SetHelp (red, NULL, yellow, NULL);
++}
++
+ int cCamMenu::CamFind ()
+ {
+ 	Clear ();
+-	int n, cnt = 0, i;
++	int cnt = 0;
++	std::ostringstream snap;
+ 	netceiver_info_list_t *nc_list = nc_get_list ();
+-	//printf ("Looking for netceivers out there....\n");
+ 	nc_lock_list ();
+-	for (n = 0; n < nc_list->nci_num; n++) {
+-		netceiver_info_t *nci = nc_list->nci + n;
+-		//printf ("\nFound NetCeiver: %s \n", nci->uuid);
+-		char buf[512]; // avoid -Wformat-truncation
+-		Add (new cOsdItem ("Netceiver", osUnknown, false));
+-		snprintf (buf, sizeof(buf), "    %s: %s", "ID", nci->uuid); // avoid -Wformat-truncation
+-		Add (new cOsdItem (buf, osUnknown, false));
+-		Add (new cOsdItem ("", osUnknown, false));
+-		printf ("    CAMS [%d]: \n", nci->cam_num);
+-		int nrAlphaCrypts = 0;
+-		int nrOtherCams = 0;
+-
+-		for (i = nci->cam_num - 1; i >= 0 /*nci->cam_num */ ; i--) {
+-			if((2==nci->cam[i].status)&&strlen(nci->cam[i].menu_string)) {
+-				if (cCamInfo::MtdPossible(nci->cam[i].menu_string))
+-					nrAlphaCrypts++;
+-				else
+-					nrOtherCams++;
+-			} // if
+-		} // for
+-		bool mtdImpossible = nrAlphaCrypts > 0 && nrOtherCams > 0; // as in netcvmenu.c
+-		for (i = nci->cam_num - 1; i >= 0 /*nci->cam_num */ ; i--) {
+-			switch (nci->cam[i].status) {
+-				case 2:	{//DVBCA_CAMSTATE_READY:
+-					cCamInfo *item = new cCamInfo(nci->uuid, nci->cam[i].slot, nci->cam[i].menu_string);
+-					Add(item);
+-					if(!mtdImpossible && item->MtdPossible())
+-						Add(new cCamMtd(nci->uuid, nci->cam[i].slot, nci->cam[i].menu_string, nci->cam[i].flags));
+-					break;
++	if (nc_list) {
++		snap << nc_list->nci_num << ";";
++		for (int n = 0; n < nc_list->nci_num; n++) {
++			netceiver_info_t *nci = nc_list->nci + n;
++			if (nc_list->nci_num > 1) {
++				Add (new cOsdItem (cString::sprintf ("NetCeiver %d", n + 1), osUnknown, false));
++			}
++			std::vector<int> order;
++			for (int i = 0; i < nci->cam_num && i < CA_MAX_SLOTS; i++)
++				order.push_back(i);
++			std::sort(order.begin(), order.end(), [nci](int a, int b) {
++				return nci->cam[a].slot > nci->cam[b].slot;
++			});
++			int nrAlphaCrypts = 0;
++			int nrOtherCams = 0;
++			for (int idx : order) {
++				if ((nci->cam[idx].status == DVBCA_CAMSTATE_READY) && strlen(nci->cam[idx].menu_string)) {
++					if (cCamInfo::MtdPossible(nci->cam[idx].menu_string))
++						nrAlphaCrypts++;
++					else
++						nrOtherCams++;
+ 				}
+-				case 0: // no cam?
+-					Add(new cCamInfo(nci->uuid, nci->cam[i].slot, NULL));
+-					break;
+-				default:
+-					Add(new cCamInfo(nci->uuid, nci->cam[i].slot, nci->cam[i].menu_string));
+ 			}
+-			Add (new cOsdItem ("", osUnknown, false));
+-			cnt++;
++			bool mtdImpossible = nrAlphaCrypts > 0 && nrOtherCams > 0;
++			snap << nci->uuid << ":" << order.size() << "[";
++			for (int idx : order) {
++				const cam_info_t &c = nci->cam[idx];
++				snap << (int)c.slot << "," << (int)c.status << "," << (int)c.flags << "," << c.menu_string << "|";
++				cCamInfo *item = new cCamInfo(nci->uuid, c.slot, c.status, c.menu_string);
++				Add(item);
++				if (c.status == DVBCA_CAMSTATE_READY && !mtdImpossible && item->MtdPossible())
++					Add(new cCamMtd(nci->uuid, c.slot, c.menu_string, c.flags));
++				cnt++;
++			}
++			snap << "]";
++			if (mtdImpossible) {
++				Add(new cOsdItem(tr("Multi-Transponder-Decryption is"), osUnknown, false));
++				Add(new cOsdItem(tr("impossible because of mixed CAMs"), osUnknown, false));
++			}
+ 		}
+-		if (mtdImpossible) {
+-			Add(new cOsdItem(cString::sprintf("   %s", tr("Multi-Transponder-Decryption is"))));
+-			Add(new cOsdItem(cString::sprintf("   %s", tr("impossible because of mixed CAMs"))));
+-			Add (new cOsdItem ("", osUnknown, false));
+-		} // if
+ 	}
+ 	nc_unlock_list ();
++	if (cnt == 0) {
++		Add (new cOsdItem (tr("No CI slots found"), osUnknown, false));
++	}
++	m_lastSnapshot = snap.str ();
+ 	Display ();
+ 	return cnt;
+ }
+@@ -508,9 +624,10 @@
+ 	return mmi_get_menu_text (mmi_session, buf, bufsize, 50000);
+ }
+ 
+-void cCamMenu::CamMenuClose (int mmi_session)
++void cCamMenu::CamMenuClose (int fd)
+ {
+-	close (mmi_session);
++	if (fd > 0)
++		close (fd);
+ }
+ 
+ int cCamMenu::CamPollText (mmi_info_t * text)
+@@ -543,39 +660,74 @@
+ 		if (inMMIBroadcastMenu)
+ 			return osEnd;
+ 		CamMenuClose (mmi_session);
++		mmi_session = -1;
+ 		CamFind ();
++		UpdateHelpKeys ();
+ 		return osContinue;
+ 	}
+-	bool MtdModified=false;
+-	for(cOsdItem *i=First(); i; i=Next(i)){
++	if (!inCamMenu && Key == kNone) {
++		uint64_t nowMs = CamMonoMs ();
++		if (nowMs - m_lastCheckMs >= 400) {
++			m_lastCheckMs = nowMs;
++			std::string snap = BuildCamSnapshot ();
++			if (snap != m_lastSnapshot) {
++				std::string selUuid;
++				int selSlot = -1;
++				if (cCamInfo *cur = dynamic_cast<cCamInfo *>(Get(Current()))) {
++					selUuid = cur->Uuid();
++					selSlot = cur->Slot();
++				}
++				CamFind ();
++				if (selSlot >= 0) {
++					for (cOsdItem *it = First(); it; it = Next(it)) {
++						cCamInfo *ci = dynamic_cast<cCamInfo *>(it);
++						if (ci && ci->Slot() == selSlot && selUuid == ci->Uuid()) {
++							SetCurrent(it);
++							break;
++						}
++					}
++				}
++				UpdateHelpKeys ();
++				Display ();
++			}
++		}
++	}
++	bool MtdModified = false;
++	for (cOsdItem *i = First(); i; i = Next(i)) {
+ 		cCamMtd *m = dynamic_cast<cCamMtd *>(i);
+-		if(m&&m->MtdModified()) MtdModified=true;
+-	} // for
+-	cCamInfo *info = dynamic_cast<cCamInfo *>(Get(Current()));
+-	SetHelp(MtdModified?tr("Save"):NULL, NULL, (info&&info->CanCamReset()) ? trVDR("Reset") : NULL, NULL);
++		if (m && m->MtdModified()) MtdModified = true;
++	}
++	UpdateHelpKeys ();
+ 	switch (Key) {
+-#if 0
+-    case kUp:
+-    case kDown:
+-        {
+-      	unsigned int nrInCamList = currentSelected - ((int) currentSelected / 5) * 3 - 3;	// minus the empty rows
+-        if(strlen(cam_list[nrInCamList].info))
+-            SetHelp(trVDR("Reset"), NULL, NULL, NULL);
+-        else
+-            SetHelp(NULL, NULL, NULL, NULL);
+-        break;
+-        }
+-#endif
+-	case kRed: { // modify mtd settings
+-		NCUpdate = new cNCUpdate(this, m_cmd->iface);
+-		SetHelp(NULL, NULL, NULL, NULL);
+-		SetStatus(tr("Updating configuration..."));
+-		Display();
+-		return osContinue;
++	case kRed: {
++		if (MtdModified) {
++			NCUpdate = new cNCUpdate(this, m_cmd->iface);
++			SetHelp(NULL, NULL, NULL, NULL);
++			SetStatus(tr("Updating configuration..."));
++			Display();
++			return osContinue;
++		}
++		if (!inCamMenu) {
++			cCamInfo *item = dynamic_cast<cCamInfo *>(Get(Current()));
++			if (item && item->CanOpenMenu()) {
++				OpenCamMenu ();
++				return osContinue;
++			}
++		}
++		break;
+ 	}
+ 	case kYellow: {
+-		cCamInfo *item = dynamic_cast<cCamInfo *>(Get(currentSelected));
+-		if(item) item->CamReset(m_cmd->iface);
++		if (!inCamMenu) {
++			cCamInfo *item = dynamic_cast<cCamInfo *>(Get(Current()));
++			if (item && item->CanCamReset()) {
++				if (item->CamReset(m_cmd->iface) == 0)
++					Skins.Message(mtInfo, tr("Resetting CI slot..."));
++				else
++					Skins.Message(mtError, tr("Can't reset CI slot"));
++				m_lastCheckMs = 0;
++				return osContinue;
++			}
++		}
+ 		break;
+ 	}
+ 	case kOk:
+@@ -583,20 +735,26 @@
+ 		pinCounter = 0;	// reset pin
+ 		if (inCamMenu && inputRequested) {
+ 			inputRequested = eInputNone;	// input was sent
+-			//printf ("Sending pin: \"%s\"\n", pin);
+ 			CamMenuSend (mmi_session, pin);
+ 			Receive ();
+ 		} else if (inMMIBroadcastMenu) {
+-			//printf ("Sending: \"%s\"\n", Get (Current())->Text());
+ 			CamMenuSend (mmi_session, Get (Current ())->Text ());
+ 			Receive ();
+ 		} else if (inCamMenu) {
+-			//printf ("Sending: \"%s\"\n", Get (Current ())->Text ());
+-				if (strcmp(Get ( Current ())->Text(), trVDR("Error"))) // never send Error...
++			if (strcmp(Get (Current ())->Text(), trVDR("Error")))
+ 				CamMenuSend (mmi_session, Get (Current ())->Text ());
+ 			Receive ();
+-		} else
+-			OpenCamMenu ();
++		} else {
++			cCamInfo *item = dynamic_cast<cCamInfo *>(Get(Current()));
++			if (item) {
++				if (item->CanOpenMenu())
++					OpenCamMenu ();
++				else if (item->Status() == DVBCA_CAMSTATE_INITIALISING)
++					Skins.Message(mtInfo, tr("Module is starting..."));
++				else
++					Skins.Message(mtInfo, tr("No module in slot"));
++			}
++		}
+ 		break;
+ 	case kBack:
+ 		pinCounter = 0;	// reset pin
+@@ -605,7 +763,9 @@
+ 		inCamMenu = false;
+ 		SetStatus ("");
+ 		CamMenuClose (mmi_session);
++		mmi_session = -1;
+ 		CamFind ();
++		UpdateHelpKeys ();
+ 		return osContinue;
+ 	case k0...k9:
+ 		if (inputRequested) {
+diff -ruN --no-dereference a/cam_menu.h b/cam_menu.h
+--- a/cam_menu.h	2025-08-05 17:32:39.000000000 +0200
++++ b/cam_menu.h	2026-12-29 13:49:41.480640558 +0100
+@@ -1,6 +1,8 @@
+ #ifndef CAM_MENU_H
+ #define CAM_MENU_H
+ 
++#include <stdint.h>
++#include <string>
+ #include <vdr/osdbase.h>
+ #include "filter.h"
+ #include "device.h"
+@@ -26,6 +28,10 @@
+ {
+ private:
+ 	int CamFind ();
++	std::string BuildCamSnapshot ();
++	void UpdateHelpKeys ();
++	std::string m_lastSnapshot;
++	uint64_t m_lastCheckMs;
+ 	int CamMenuOpen (mmi_info_t * mmi_info);
+ 	int CamMenuSend (int fd, const char *c);
+ 	int CamMenuReceive (int fd, char *buf, int bufsize);
+diff -ruN --no-dereference a/device.c b/device.c
+--- a/device.c	2026-12-29 13:49:41.472640570 +0100
++++ b/device.c	2026-12-29 13:49:41.480640558 +0100
+@@ -106,6 +106,7 @@
+ 	m_r.reset ();
+ 	m_tunerref = NULL;
+ 	m_camref = NULL;
++	ResetScrambleWatch (NULL);
+ 	InitMcli ();
+ 
+ #ifdef DEBUG_RESOURCES
+@@ -164,6 +165,7 @@
+ 			std::shared_ptr<recv_info_t> r = m_r;
+ 			if (r) recv_stop (r.get ());
+ 			m_tuned = false;
++			ResetScrambleWatch (NULL);
+ 			if (GetCaEnable()) {
+ 				SetCaEnable(false);
+ 				old_cam = m_camref;
+@@ -254,6 +256,7 @@
+ 			std::shared_ptr<recv_info_t> r = m_r;
+ 			if (r && m_tuned) recv_stop (r.get ());
+ 			m_tuned = false;
++			ResetScrambleWatch (NULL);
+ 			if (GetCaEnable()) {
+ 				SetCaEnable(false);
+ 				old_cam = m_camref;
+@@ -283,8 +286,72 @@
+ 	m_fetype = (int)val;
+ }
+ 
++static int64_t McliMonoMs (void)
++{
++	struct timespec ts;
++	clock_gettime (CLOCK_MONOTONIC, &ts);
++	return (int64_t) ts.tv_sec * 1000LL + (int64_t) ts.tv_nsec / 1000000LL;
++}
++
++void cMcliDevice::ResetScrambleWatch (const cChannel *Channel)
++{
++	if (Channel && Channel->Ca() >= CA_ENCRYPTED_MIN) {
++		m_watch_vpid.store (Channel->Vpid (), std::memory_order_relaxed);
++		m_watch_apid.store (Channel->Apid (0), std::memory_order_relaxed);
++		m_watch_dpid.store (Channel->Dpid (0), std::memory_order_relaxed);
++		m_clear_seen.store (false, std::memory_order_relaxed);
++		m_scramble_notified.store (false, std::memory_order_relaxed);
++		m_scrambled_pkts.store (0, std::memory_order_relaxed);
++		m_scrambled_first_ms.store (0, std::memory_order_relaxed);
++		m_watch_ca.store (Channel->Ca (), std::memory_order_release);
++	} else {
++		m_watch_ca.store (0, std::memory_order_release);
++		m_watch_vpid.store (0, std::memory_order_relaxed);
++		m_watch_apid.store (0, std::memory_order_relaxed);
++		m_watch_dpid.store (0, std::memory_order_relaxed);
++		m_clear_seen.store (false, std::memory_order_relaxed);
++		m_scramble_notified.store (false, std::memory_order_relaxed);
++		m_scrambled_pkts.store (0, std::memory_order_relaxed);
++		m_scrambled_first_ms.store (0, std::memory_order_relaxed);
++	}
++}
++
+ int cMcliDevice::HandleTsData (unsigned char *buffer, size_t len)
+ {
++	if (m_watch_ca.load (std::memory_order_acquire) >= CA_ENCRYPTED_MIN
++	    && !m_clear_seen.load (std::memory_order_relaxed)
++	    && !m_scramble_notified.load (std::memory_order_relaxed)) {
++		int vpid = m_watch_vpid.load (std::memory_order_relaxed);
++		int apid = m_watch_apid.load (std::memory_order_relaxed);
++		int dpid = m_watch_dpid.load (std::memory_order_relaxed);
++		for (size_t i = 0; i + TS_SIZE <= len; i += TS_SIZE) {
++			if (buffer[i] != TS_SYNC_BYTE)
++				continue;
++			if ((buffer[i + 3] & 0x10) == 0)
++				continue;
++			int pid = ((buffer[i + 1] & 0x1F) << 8) | buffer[i + 2];
++			if ((vpid > 0 && pid == vpid) || (apid > 0 && pid == apid) || (dpid > 0 && pid == dpid)) {
++				if ((buffer[i + 3] & 0xC0) == 0) {
++					m_clear_seen.store (true, std::memory_order_relaxed);
++					break;
++				}
++				int pkts = m_scrambled_pkts.fetch_add (1, std::memory_order_relaxed) + 1;
++				int64_t now = McliMonoMs ();
++				int64_t first = m_scrambled_first_ms.load (std::memory_order_relaxed);
++				if (first == 0) {
++					m_scrambled_first_ms.compare_exchange_strong (first, now, std::memory_order_relaxed);
++					first = now;
++				}
++				if (pkts >= 16 && (now - first) >= 3500 && cDevice::ActualDevice () == this) {
++					if (!m_scramble_notified.exchange (true, std::memory_order_acq_rel)) {
++						Skins.QueueMessage (mtInfo, tr("Encrypted channel - no matching CI module"));
++						isyslog ("mcli: verschluesselter Kanal bleibt verschluesselt (kein passendes CI-Modul oder keine gueltige Karte)");
++					}
++					break;
++				}
++			}
++		}
++	}
+ #ifdef USE_VDR_PACKET_BUFFER
+ 	cMutexLock lock (&m_PB_Lock);
+ #endif
+@@ -763,6 +830,7 @@
+ 		cMutexLock rLock (&m_r_mutex);
+ 		m_pos = pos;
+ 		m_chan = *Channel;
++		ResetScrambleWatch (Channel);
+ 		return true;
+ 	} else {
+ 		cMutexLock tLock (&m_ten_mutex);
+@@ -897,6 +965,7 @@
+ 	if (!m_enable || !r) {
+ 		return false;
+ 	}
++	ResetScrambleWatch (is_scan ? NULL : Channel);
+ 	recv_tune (r.get (), (fe_type_t)m_fetype.load(), m_pos, &m_sec, &m_fep, m_pids);
+ 	m_tuned = true;
+ 	if ((m_pids[0].pid == -1)) {
+diff -ruN --no-dereference a/device.h b/device.h
+--- a/device.h	2026-12-29 13:49:41.472640570 +0100
++++ b/device.h	2026-12-29 13:49:41.480640558 +0100
+@@ -48,6 +48,15 @@
+ 	std::atomic<bool> m_ca_override;
+ 	struct tuner_pool *m_tunerref;
+ 	struct cam_pool *m_camref;
++	std::atomic<int> m_watch_ca;
++	std::atomic<int> m_watch_vpid;
++	std::atomic<int> m_watch_apid;
++	std::atomic<int> m_watch_dpid;
++	std::atomic<bool> m_clear_seen;
++	std::atomic<bool> m_scramble_notified;
++	std::atomic<int> m_scrambled_pkts;
++	std::atomic<int64_t> m_scrambled_first_ms;
++	void ResetScrambleWatch (const cChannel *Channel);
+ 
+       protected:
+       	cPluginMcli *m_mcli;
+diff -ruN --no-dereference a/mcli.c b/mcli.c
+--- a/mcli.c	2026-12-29 13:49:41.468640576 +0100
++++ b/mcli.c	2026-12-29 13:49:41.484640552 +0100
+@@ -18,7 +18,9 @@
+ #include "cam_menu.h"
+ #include "mcli_service.h"
+ #include "mcli.h"
++#include <algorithm>
+ #include <sstream>
++#include <vector>
+ 
+ 
+ static int reconf = 0;
+@@ -461,26 +463,18 @@
+ 		}
+ 		int old_max = cp->max;
+ 
+-		if (nci->cam[j].status) {
++		int old_status = update ? cp->status : -1;
++		if (nci->cam[j].status == DVBCA_CAMSTATE_READY) {
+ 			switch (nci->cam[j].flags) {
+ 				case CA_SINGLE:
+ 				case CA_MULTI_SID:
+-					m_cam_present = true;
+-#ifdef DEBUG_RESOURCES
+-					DEBUG_MASK(DEBUG_BIT_RESOURCES,
+-					if (!update) dsyslog("mcli::%s: Found CAM %d", __FUNCTION__, j);
+-					)
+-#endif
+ 					cp->max = 1;
+ 					break;
+ 				case CA_MULTI_TRANSPONDER:
+-#ifdef DEBUG_RESOURCES
+-					DEBUG_MASK(DEBUG_BIT_RESOURCES,
+-					if (!update) dsyslog("mcli::%s: Found CAM %d", __FUNCTION__, j);
+-					)
+-#endif
+-					m_cam_present = true;
+-					cp->max = nci->cam[j].max_sids;
++					cp->max = nci->cam[j].max_sids > 0 ? nci->cam[j].max_sids : 1;
++					break;
++				default:
++					cp->max = 1;
+ 					break;
+ 			}
+ 		} else {
+@@ -492,12 +486,24 @@
+ 		}
+ 
+ 		cp->status = nci->cam[j].status;
+-		if(!update) {
++		if (!update) {
+ 			cp->slot = nci->cam[j].slot;
+ 			strcpy(cp->uuid, nci->uuid);
+ 			cp->use = 0;
+ 		}
++		if (old_status != cp->status) {
++			isyslog("mcli::%s: CI-Slot %d status %d -> %d (%s)", __FUNCTION__,
++			        nci->cam[j].slot, old_status, cp->status, nci->cam[j].menu_string);
++		}
++	}
++	bool any_ready = false;
++	for (int i = 0; i < CAM_POOL_MAX; i++) {
++		if (m_cam_pool[i].max > 0 && m_cam_pool[i].status == DVBCA_CAMSTATE_READY) {
++			any_ready = true;
++			break;
++		}
+ 	}
++	m_cam_present = any_ready;
+ 	return ret;
+ }
+ bool cPluginMcli::CAMPoolDel(const char *uuid)
+@@ -508,9 +514,18 @@
+ 		cp = m_cam_pool + i;
+ 		if(cp->max>=0 && !strcmp(cp->uuid, uuid)) {
+ 			cp->max = -1;
++			cp->status = DVBCA_CAMSTATE_MISSING;
+ 			ret=true;
+ 		}
+ 	}
++	bool any_ready = false;
++	for (int i = 0; i < CAM_POOL_MAX; i++) {
++		if (m_cam_pool[i].max > 0 && m_cam_pool[i].status == DVBCA_CAMSTATE_READY) {
++			any_ready = true;
++			break;
++		}
++	}
++	m_cam_present = any_ready;
+ 	return ret;
+ }
+ 
+@@ -1322,6 +1337,7 @@
+ 	// Return help text for SVDRP commands this plugin implements
+ 	static const char *HelpPages[] = {
+                 "GETTC\n"        "    List available tuners.",
++		"CAMS\n"         "    List NetCeiver CI slots as JSON.",
+ 		"IFACE\n"        "    Show active NetCeiver interface.",
+ 		"REINIT [dev]\n" "    Reinitialize the plugin on a certain network device (or none) - e.g.: plug mcli REINIT eth0",
+ 		NULL
+@@ -1341,6 +1357,62 @@
+ 
+ 	// Process SVDRP commands this plugin implements
+ 
++	if (strcasecmp (Command, "CAMS") == 0) {
++		auto jsonEsc = [](const char *s) -> std::string {
++			std::string out;
++			if (!s) return out;
++			for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
++				if (*p == '"' || *p == '\\') { out.push_back('\\'); out.push_back((char)*p); }
++				else if (*p >= 0x20) out.push_back((char)*p);
++			}
++			return out;
++		};
++		std::ostringstream oss;
++		netceiver_info_list_t *nc_list = nc_get_list ();
++		nc_lock_list ();
++		int nc_cnt = nc_list ? nc_list->nci_num : 0;
++		oss << "{\"netceivers\":" << nc_cnt << ",\"slots\":[";
++		bool first = true;
++		for (int n = 0; n < nc_cnt; n++) {
++			netceiver_info_t *nci = nc_list->nci + n;
++			std::vector<int> order;
++			for (int i = 0; i < nci->cam_num && i < CA_MAX_SLOTS; i++)
++				order.push_back(i);
++			std::sort(order.begin(), order.end(), [nci](int a, int b) {
++				return nci->cam[a].slot > nci->cam[b].slot;
++			});
++			for (int idx : order) {
++				const cam_info_t &c = nci->cam[idx];
++				const char *st = "error";
++				const char *stText = "Fehler";
++				switch (c.status) {
++					case DVBCA_CAMSTATE_MISSING:
++						st = "missing"; stText = "kein Modul"; break;
++					case DVBCA_CAMSTATE_INITIALISING:
++						st = "initializing"; stText = "wird gestartet"; break;
++					case DVBCA_CAMSTATE_READY:
++						st = "ready"; stText = "bereit"; break;
++				}
++				char labelBuf[64];
++				if (c.slot == 1) snprintf(labelBuf, sizeof(labelBuf), "Oberer Schacht");
++				else if (c.slot == 0) snprintf(labelBuf, sizeof(labelBuf), "Unterer Schacht");
++				else snprintf(labelBuf, sizeof(labelBuf), "Schacht %d", c.slot + 1);
++				if (!first) oss << ",";
++				first = false;
++				oss << "{\"slot\":" << (int)c.slot
++				    << ",\"label\":\"" << labelBuf << "\""
++				    << ",\"status\":\"" << st << "\""
++				    << ",\"statusText\":\"" << stText << "\""
++				    << ",\"module\":\"" << jsonEsc(c.status == DVBCA_CAMSTATE_READY ? c.menu_string : "") << "\""
++				    << ",\"useSids\":" << (int)c.use_sids
++				    << ",\"maxSids\":" << (int)c.max_sids << "}";
++			}
++		}
++		nc_unlock_list ();
++		oss << "]}";
++		ReplyCode = 900;
++		return cString (oss.str ().c_str ());
++	}
+ 	if (strcasecmp (Command, "IFACE") == 0) {
+ 		char cur_iface[IFNAMSIZ];
+ 		bool active;
+diff -ruN --no-dereference a/po/de_DE.po b/po/de_DE.po
+--- a/po/de_DE.po	2026-12-29 13:49:41.464640582 +0100
++++ b/po/de_DE.po	2026-12-29 13:49:41.484640552 +0100
+@@ -88,3 +88,48 @@
+ 
+ msgid "Common Interface"
+ msgstr "CI-Modul"
++
++msgid "Upper slot"
++msgstr "Oberer Schacht"
++
++msgid "Lower slot"
++msgstr "Unterer Schacht"
++
++msgid "Slot"
++msgstr "Schacht"
++
++msgid "No module"
++msgstr "kein Modul"
++
++msgid "Initializing"
++msgstr "wird gestartet"
++
++msgid "ready"
++msgstr "bereit"
++
++msgid "Error"
++msgstr "Fehler"
++
++msgid "Menu"
++msgstr "Menü"
++
++msgid "Reset"
++msgstr "Zurücksetzen"
++
++msgid "No CI slots found"
++msgstr "Keine CI-Schächte gefunden"
++
++msgid "Resetting CI slot..."
++msgstr "CI-Schacht wird zurückgesetzt..."
++
++msgid "Can't reset CI slot"
++msgstr "CI-Schacht kann nicht zurückgesetzt werden"
++
++msgid "No module in slot"
++msgstr "Kein Modul im Schacht"
++
++msgid "Module is starting..."
++msgstr "Modul wird gestartet..."
++
++msgid "Encrypted channel - no matching CI module"
++msgstr "Verschlüsselter Sender - kein passendes CI-Modul"

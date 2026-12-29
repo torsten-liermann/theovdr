@@ -1,0 +1,127 @@
+# Verwirft verschluesselte Video-TS-Pakete (TsIsScrambled) vor SPS-Filter und HDCH_STREAM1,
+# damit der Kartenwaechter ohne Bilddaten niemals Watchdog Stufe 1 ausloest.
+# Die einmalige TV-Meldung kommt abgestimmt aus mcli/VDR (auftrag21, keine Doppelloesung).
+diff -ruN a/ReelBoxDevice.c b/ReelBoxDevice.c
+--- a/ReelBoxDevice.c	2026-12-29 14:21:18.877814180 +0100
++++ b/ReelBoxDevice.c	2026-12-29 14:21:18.905814138 +0100
+@@ -419,6 +419,7 @@
+ 
+     ReelBoxDevice::ReelBoxDevice()
+     :   playVideoPid_(0), playAudioPid_(0),
++        scrambledVideoPid_(0), scrambledVideoLogged_(false),
+         tsMode_(false), tsStageGen_(0),
+         liveRunning_(false), liveStop_(false), liveNeedClear_(false), liveFlushNow_(false),
+         lastOverflowClearMs_(0),
+@@ -1781,8 +1782,18 @@
+                for (int pos = 0; pos + TS_SIZE <= length; pos += TS_SIZE)
+                {
+                        const uchar *pkt = Data + pos;
+-                       if (!TsHasPayload(pkt))
++                       if (pkt[0] != TS_SYNC_BYTE || TsError(pkt) || !TsHasPayload(pkt))
+                                continue;
++                       if (TsIsScrambled(pkt)) {
++                               int spid = TsPid(pkt);
++                               cMutexLock lock(&tsSyncMutex_);
++                               if (scrambledVideoPid_ != spid || !scrambledVideoLogged_) {
++                                       scrambledVideoPid_ = spid;
++                                       scrambledVideoLogged_ = true;
++                                       isyslog_rb("PlayTsVideo: verschluesselte Videodaten ohne Entschluesselung (pid=%d) - verwerfe Pakete, Watchdog bleibt inaktiv\n", spid);
++                               }
++                               continue;
++                       }
+ 
+                        if (isReplay && !HdCommChannel::chStream1.HasRoom(65536, 6))
+                                return pos;
+@@ -1798,8 +1809,11 @@
+ 
+                        {
+                                cMutexLock lock(&tsSyncMutex_);
++                               if (scrambledVideoLogged_ && pid == scrambledVideoPid_)
++                                       scrambledVideoLogged_ = false;
+                                if (pid != playVideoPid_) {
+                                        playVideoPid_ = pid;
++                                       scrambledVideoLogged_ = false;
+                                        tsStageBuf_.clear();
+                                        ++tsStageGen_;
+                                        waitForH264Sps_ = isH264;
+diff -ruN a/ReelBoxDevice.h b/ReelBoxDevice.h
+--- a/ReelBoxDevice.h	2026-12-29 14:21:18.877814180 +0100
++++ b/ReelBoxDevice.h	2026-12-29 14:21:18.905814138 +0100
+@@ -185,6 +185,8 @@
+ 
+ 	int playVideoPid_;
+ 	int playAudioPid_;
++	int scrambledVideoPid_;
++	bool scrambledVideoLogged_;
+         cTsToPes tsToPesConverter;
+         bool tsMode_;
+         cMutex tsSyncMutex_;
+diff -ruN a/VideoPlayerHd.c b/VideoPlayerHd.c
+--- a/VideoPlayerHd.c	2026-12-29 14:21:18.881814174 +0100
++++ b/VideoPlayerHd.c	2026-12-29 14:21:18.905814138 +0100
+@@ -285,25 +285,61 @@
+         const unsigned char *sendData = (const unsigned char *)data;
+         int sendLen = length;
+ 
++        /* Never send scrambled TS packets into HDCH_STREAM1 (prevents false Watchdog Stufe 1
++         * on encrypted channels without decryption; mcli/VDR displays the single TV notice). */
++        if (data && length >= TS_SIZE) {
++            const unsigned char *srcAll = (const unsigned char *)data;
++            bool hasScrambled = false;
++            for (int pos = 0; pos + TS_SIZE <= length; pos += TS_SIZE) {
++                if (srcAll[pos] == TS_SYNC_BYTE && TsIsScrambled(srcAll + pos)) {
++                    hasScrambled = true;
++                    break;
++                }
++            }
++            if (hasScrambled) {
++                egressOutBuf_.clear();
++                egressOutBuf_.reserve((size_t)length);
++                for (int pos = 0; pos + TS_SIZE <= length; pos += TS_SIZE) {
++                    const unsigned char *pkt = srcAll + pos;
++                    if (pkt[0] == TS_SYNC_BYTE && TsIsScrambled(pkt))
++                        continue;
++                    egressOutBuf_.insert(egressOutBuf_.end(), pkt, pkt + TS_SIZE);
++                }
++                if (egressOutBuf_.empty()) {
++                    pthread_mutex_unlock(&streamMutex_);
++                    return true;
++                }
++                sendData = &egressOutBuf_[0];
++                sendLen = (int)egressOutBuf_.size();
++            }
++        }
++
+         /* Unified last-mile H.264 egress gate:
+          * Guarantees NO non-SPS H.264 video packet can ever cross HDCH_STREAM1 on a new
+          * generation or vpid (closing all races between Watchdog/Clear/Overflow and
+          * LiveSenderLoop), drops malformed video PES headers (demux.c:617), and converts
+          * H.264 EOS NAL (demux.c:383) or >1s PTS jumps (decoder.c:1010) into an atomic
+          * generation++ + SPS-gated restart. */
+-        if (vpid != 0 && egressIsH264_ && data && length >= TS_SIZE) {
++        if (vpid != 0 && egressIsH264_ && sendData && sendLen >= TS_SIZE) {
+             bool hwTrick = false;
+             {
+                 HdCommChannel::ShmReadGuard guard;
+                 if (HdCommChannel::hda && HdCommChannel::hda->player[0].trickspeed != 0)
+                     hwTrick = true;
+             }
++            std::vector<unsigned char> h264In;
++            const unsigned char *src = sendData;
++            int srcLen = sendLen;
++            if (sendData == &egressOutBuf_[0]) {
++                h264In.swap(egressOutBuf_);
++                src = &h264In[0];
++                srcLen = (int)h264In.size();
++            }
+             egressOutBuf_.clear();
+-            egressOutBuf_.reserve((size_t)length + 4 * TS_SIZE);
++            egressOutBuf_.reserve((size_t)srcLen + 4 * TS_SIZE);
+             int64_t now = vphd_mono_ms();
+-            const unsigned char *src = (const unsigned char *)data;
+ 
+-            for (int pos = 0; pos + TS_SIZE <= length; pos += TS_SIZE) {
++            for (int pos = 0; pos + TS_SIZE <= srcLen; pos += TS_SIZE) {
+                 const unsigned char *pkt = src + pos;
+                 if (pkt[0] != TS_SYNC_BYTE) {
+                     egressOutBuf_.insert(egressOutBuf_.end(), pkt, pkt + TS_SIZE);

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -76,9 +77,11 @@ type ManifestFile struct {
 }
 
 type checkState struct {
-	LastCheckUnix int64  `json:"last_check_unix"`
-	LastResult    string `json:"last_result"`
-	LastError     string `json:"last_error,omitempty"`
+	LastCheckUnix   int64  `json:"last_check_unix"`
+	LastSuccessUnix int64  `json:"last_success_unix,omitempty"`
+	FailedSinceUnix int64  `json:"failed_since_unix,omitempty"`
+	LastResult      string `json:"last_result"`
+	LastError       string `json:"last_error,omitempty"`
 }
 
 // Status is exposed via GET /api/daten and CLI.
@@ -90,6 +93,9 @@ type Status struct {
 	RepoURL          string `json:"repoUrl"`
 	PubKeyConfigured bool   `json:"pubKeyConfigured"`
 	LastCheck        string `json:"lastCheck,omitempty"`
+	LastSuccess      string `json:"lastSuccess,omitempty"`
+	FailedSince      string `json:"failedSince,omitempty"`
+	Verified         bool   `json:"verified"`
 	LastResult       string `json:"lastResult"`
 	LastError        string `json:"lastError,omitempty"`
 }
@@ -157,7 +163,13 @@ func (m *Manager) buildHTTPClient() *http.Client {
 			}
 		}
 	}
+	dialer := &net.Dialer{
+		Timeout:       6 * time.Second,
+		KeepAlive:     0,
+		FallbackDelay: 300 * time.Millisecond,
+	}
 	tr := &http.Transport{
+		DialContext:         dialer.DialContext,
 		TLSClientConfig:     tlsCfg,
 		DisableKeepAlives:   true,
 		TLSHandshakeTimeout: 6 * time.Second,
@@ -259,8 +271,16 @@ func (m *Manager) refreshLocalStatusLocked() {
 		if cs.LastCheckUnix > 0 {
 			st.LastCheck = time.Unix(cs.LastCheckUnix, 0).UTC().Format(time.RFC3339)
 		}
+		if cs.LastSuccessUnix > 0 {
+			st.LastSuccess = time.Unix(cs.LastSuccessUnix, 0).UTC().Format(time.RFC3339)
+		}
+		if cs.FailedSinceUnix > 0 {
+			st.FailedSince = time.Unix(cs.FailedSinceUnix, 0).UTC().Format(time.RFC3339)
+		}
 		st.LastResult = cs.LastResult
 		st.LastError = cs.LastError
+		st.Verified = cs.LastSuccessUnix > 0 && cs.FailedSinceUnix == 0 &&
+			(cs.LastResult == "aktualisiert" || cs.LastResult == "uebersprungen_tageslimit")
 	}
 	if st.LastResult == "" {
 		st.LastResult = "lokal"
@@ -284,7 +304,8 @@ func (m *Manager) checkStatePath() string {
 }
 
 func (m *Manager) readCheckState() (checkState, bool) {
-	var cs checkState
+	var best checkState
+	found := false
 	for _, p := range []string{
 		filepath.Join(m.cfg.RuntimeDir, "last-check.json"),
 		filepath.Join(m.cfg.PersistDir, "last-check.json"),
@@ -293,19 +314,39 @@ func (m *Manager) readCheckState() (checkState, bool) {
 			continue
 		}
 		if raw, err := os.ReadFile(p); err == nil {
+			var cs checkState
 			if json.Unmarshal(raw, &cs) == nil {
-				return cs, true
+				if !found || cs.LastCheckUnix > best.LastCheckUnix {
+					best = cs
+					found = true
+				}
 			}
 		}
 	}
-	return cs, false
+	return best, found
 }
 
 func (m *Manager) writeCheckState(result, errMsg string) {
+	now := m.nowFn().Unix()
+	prev, hadPrev := m.readCheckState()
 	cs := checkState{
-		LastCheckUnix: m.nowFn().Unix(),
-		LastResult:    result,
-		LastError:     errMsg,
+		LastCheckUnix:   now,
+		LastSuccessUnix: prev.LastSuccessUnix,
+		FailedSinceUnix: prev.FailedSinceUnix,
+		LastResult:      result,
+		LastError:       errMsg,
+	}
+	switch result {
+	case "aktualisiert":
+		// Only a cryptographically verified Ed25519 manifest fetch counts as verified success.
+		cs.LastSuccessUnix = now
+		cs.FailedSinceUnix = 0
+	case "keine_neuigkeiten":
+		// HTTP 404 is unsigned: never counts as verified success, keep prior timestamps.
+	default:
+		if !hadPrev || cs.FailedSinceUnix <= 0 {
+			cs.FailedSinceUnix = now
+		}
 	}
 	raw, err := json.Marshal(cs)
 	if err != nil {
@@ -431,13 +472,21 @@ func (m *Manager) Sync(ctx context.Context, manual bool) (Status, error) {
 	m.refreshLocalStatusLocked()
 
 	if !manual {
-		if cs, ok := m.readCheckState(); ok && cs.LastCheckUnix > 0 {
+		if cs, ok := m.readCheckState(); ok && cs.LastCheckUnix > 0 && cs.LastResult == "aktualisiert" && cs.FailedSinceUnix == 0 {
 			age := m.nowFn().Sub(time.Unix(cs.LastCheckUnix, 0))
 			if age >= 0 && age < m.cfg.Interval {
 				m.status.LastResult = "uebersprungen_tageslimit"
+				m.status.Verified = cs.LastSuccessUnix > 0
 				return m.status, nil
 			}
 		}
+	}
+
+	// If system clock is clearly implausible (e.g. dead RTC without DVB-TDT), try SNTP before TLS.
+	if m.nowFn().Year() < 2026 && os.Getenv("AVG_SKIP_SNTP") != "1" {
+		sntpCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		_, _ = SyncClockViaSNTP(sntpCtx, nil, true)
+		cancel()
 	}
 
 	baseURL := m.resolvedBaseURL()

@@ -267,3 +267,151 @@ func TestUpdaterVerifyAntiDowngradeRecordingGuardAndTVConfirm(t *testing.T) {
 		t.Fatalf("unexpected apply args: %q", string(gotArgs))
 	}
 }
+
+func TestUpdaterCheckStateRequiresSignedVerification(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	anb := []byte(`{"schema":1,"stand":"2026-12-29","laender":[{"code":"DE","name":"Deutschland"}],"anbieter":[{"id":"de-x","land":"DE","name":"X","empfangsart":"dvb-c","symbolrate":6900,"reihenfolge_id":"de-standard","startfrequenzen":[{"frequenz_khz":346000,"modulation":"QAM256","symbolrate":6900}],"quellen":[{"bezeichnung":"Q","url":"https://example.invalid","geprueft":"2026-12-29"}]}]}`)
+	ord := []byte(`{"schema":1,"stand":"2026-12-29","reihenfolgen":[{"id":"de-standard","name":"Standard","tv":["ARD"],"radio":["DLF"]}]}`)
+	logIdx := []byte(`{"schema":1,"stand":"2026-12-29","logos":[]}`)
+	ver := []byte(`{"schema":1,"stand":"2026-12-29","kanal":"stabil","aktuell":"1.0.4","versionen":[]}`)
+
+	mfFiles := map[string]daten.ManifestFile{}
+	for name, body := range map[string][]byte{
+		"anbieter.json":     anb,
+		"reihenfolgen.json": ord,
+		"logos/index.json":  logIdx,
+		"versionen.json":    ver,
+	} {
+		s := sha256.Sum256(body)
+		mfFiles[name] = daten.ManifestFile{SHA256: hex.EncodeToString(s[:]), GroesseBytes: len(body)}
+	}
+	mfBytes, _ := json.Marshal(daten.Manifest{Schema: 1, Generation: 3, Stand: "2026-12-29", Dateien: mfFiles})
+	mfSig := []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, mfBytes)) + "\n")
+
+	var (
+		mu   sync.Mutex
+		mode = "404"
+	)
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		m := mode
+		mu.Unlock()
+		if m == "404" {
+			http.NotFound(w, r)
+			return
+		}
+		if m == "500" {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		files := map[string][]byte{
+			"/manifest.json":     mfBytes,
+			"/manifest.json.sig": mfSig,
+			"/anbieter.json":     anb,
+			"/reihenfolgen.json": ord,
+			"/logos/index.json":  logIdx,
+			"/versionen.json":    ver,
+		}
+		if b, ok := files[r.URL.Path]; ok {
+			_, _ = w.Write(b)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ts.Close()
+
+	td := t.TempDir()
+	caFile := filepath.Join(td, "ca.pem")
+	_ = os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw}), 0o644)
+	pubFile := filepath.Join(td, "pubkey.ed25519")
+	_ = os.WriteFile(pubFile, []byte(base64.StdEncoding.EncodeToString(pub)+"\n"), 0o644)
+	verFile := filepath.Join(td, "version")
+	_ = os.WriteFile(verFile, []byte("1.0.4\n"), 0o644)
+	slotFile := filepath.Join(td, "boot.slot")
+	_ = os.WriteFile(slotFile, []byte("vdr_a\n"), 0o644)
+
+	builtinDir := filepath.Join(td, "builtin")
+	runtimeDir := filepath.Join(td, "run")
+	_ = os.MkdirAll(builtinDir, 0o755)
+	_ = os.WriteFile(filepath.Join(builtinDir, "anbieter.json"), anb, 0o644)
+	_ = os.WriteFile(filepath.Join(builtinDir, "versionen.json"), ver, 0o644)
+
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	dm := daten.NewManager(daten.Config{
+		PubKeyPath: pubFile,
+		BuiltinDir: builtinDir,
+		RuntimeDir: runtimeDir,
+		CAFile:     caFile,
+		BaseURL:    ts.URL,
+		Now:        func() time.Time { return now },
+	})
+	mgr := NewManager(Config{
+		VersionFile:  verFile,
+		PubKeyPath:   pubFile,
+		BootSlotFile: slotFile,
+		CAFile:       caFile,
+		Daten:        dm,
+	})
+
+	// 1. Before any online check -> NEVER "ok"!
+	info := mgr.Check(context.Background())
+	if info.CheckState != "unverified" || info.CheckHint == "" {
+		t.Fatalf("expected unverified before online check, got %+v", info)
+	}
+
+	// 2. HTTP 404 (unsigned) -> NEVER "ok"!
+	if _, err := dm.Sync(context.Background(), true); err != nil {
+		t.Fatalf("404 sync error: %v", err)
+	}
+	info = mgr.Check(context.Background())
+	if info.CheckState != "unverified" {
+		t.Fatalf("unsigned 404 must not yield ok, got %+v", info)
+	}
+
+	// 3. Server error -> "error" with FailedSince & CheckHint!
+	mu.Lock()
+	mode = "500"
+	mu.Unlock()
+	now = now.Add(5 * time.Minute)
+	if _, err := dm.Sync(context.Background(), true); err == nil {
+		t.Fatal("expected error on HTTP 500")
+	}
+	info = mgr.Check(context.Background())
+	if info.CheckState != "error" || info.FailedSince == "" || info.CheckError == "" || info.CheckHint == "" {
+		t.Fatalf("expected error state with FailedSince and CheckHint, got %+v", info)
+	}
+
+	// 4. Signed Ed25519 fetch -> ONLY NOW CheckState == "ok"!
+	mu.Lock()
+	mode = "signed"
+	mu.Unlock()
+	now = now.Add(5 * time.Minute)
+	if _, err := dm.Sync(context.Background(), true); err != nil {
+		t.Fatalf("signed sync failed: %v", err)
+	}
+	info = mgr.Check(context.Background())
+	if info.CheckState != "ok" || info.LastSuccess == "" || info.FailedSince != "" {
+		t.Fatalf("expected CheckState=ok after signed fetch, got %+v", info)
+	}
+	savedSuccess := info.LastSuccess
+
+	// 5. Later failure -> CheckState == "error", LastSuccess preserved AND FailedSince set!
+	mu.Lock()
+	mode = "500"
+	mu.Unlock()
+	now = now.Add(10 * time.Minute)
+	_, _ = dm.Sync(context.Background(), true)
+	info = mgr.Check(context.Background())
+	if info.CheckState != "error" || info.LastSuccess != savedSuccess || info.FailedSince == "" {
+		t.Fatalf("expected error preserving LastSuccess & setting FailedSince, got %+v", info)
+	}
+
+	// 6. Network errors prefixed with "Signatur-Abruf:" must yield network hint, NOT signature hint!
+	if h := checkHintForError(`Signatur-Abruf: Get "https://x/manifest.json.sig": dial tcp 10.0.2.2:443: connect: connection refused`); strings.Contains(h, "Signatur") {
+		t.Fatalf("network error misclassified as signature error: %q", h)
+	}
+}

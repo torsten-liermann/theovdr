@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -188,7 +189,9 @@ func readSmallTrimmed(path string) string {
 }
 
 func (s *Server) handleDiagnose(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	// Use context.Background() so HTTP/1.0 half-close clients (e.g. BusyBox nc) do not cancel
+	// r.Context() before SVDRP or logread completes.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	mcliInfo := ""
@@ -247,11 +250,22 @@ func (s *Server) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "## Plugins\n%s\n\n", strings.Join(pluginNames, ", "))
 
 	if logRaw, err := os.ReadFile("/run/log/boot.log"); err == nil && len(logRaw) > 0 {
-		lines := strings.Split(string(logRaw), "\n")
+		lines := strings.Split(strings.TrimRight(string(logRaw), "\n"), "\n")
 		if len(lines) > 40 {
 			lines = lines[len(lines)-40:]
 		}
-		fmt.Fprintf(&b, "## Auszug Startprotokoll (bereinigt, letzte %d Zeilen)\n%s\n",
+		fmt.Fprintf(&b, "## Auszug Startprotokoll (bereinigt, letzte %d Zeilen)\n%s\n\n",
+			len(lines), strings.Join(lines, "\n"))
+	}
+
+	logCtx, logCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer logCancel()
+	if sysRaw, err := exec.CommandContext(logCtx, "logread").Output(); err == nil && len(sysRaw) > 0 {
+		lines := strings.Split(strings.TrimRight(string(sysRaw), "\n"), "\n")
+		if len(lines) > 80 {
+			lines = lines[len(lines)-80:]
+		}
+		fmt.Fprintf(&b, "## Auszug Systemprotokoll (logread, bereinigt, letzte %d Zeilen)\n%s\n",
 			len(lines), strings.Join(lines, "\n"))
 	}
 

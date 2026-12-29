@@ -46,8 +46,9 @@ BUSYBOX_BIN_APPLETS = [
 ]
 
 BUSYBOX_SBIN_APPLETS = [
-    "halt", "hwclock", "ifconfig", "init", "insmod", "ip", "klogd", "lsmod",
-    "modprobe", "poweroff", "reboot", "rmmod", "route", "syslogd", "udhcpc",
+    "halt", "hwclock", "ifconfig", "init", "insmod", "ip", "klogd", "logread",
+    "lsmod", "modprobe", "poweroff", "reboot", "rmmod", "route", "syslogd",
+    "udhcpc",
 ]
 
 FORBIDDEN_PUBLIC_PATHS = (

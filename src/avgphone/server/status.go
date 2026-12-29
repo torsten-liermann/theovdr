@@ -16,6 +16,21 @@ import (
 	"vdrsystem.local/avgphone/svdrp"
 )
 
+type camSlotStatus struct {
+	Slot       int    `json:"slot"`
+	Label      string `json:"label"`
+	Status     string `json:"status"`
+	StatusText string `json:"statusText"`
+	Module     string `json:"module"`
+	UseSids    int    `json:"useSids"`
+	MaxSids    int    `json:"maxSids"`
+}
+
+type mcliCamsReply struct {
+	Netceivers int             `json:"netceivers"`
+	Slots      []camSlotStatus `json:"slots"`
+}
+
 type tunerStatus struct {
 	Device   int    `json:"device"`
 	Name     string `json:"name"`
@@ -47,6 +62,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, clientIP s
 
 	var plugins []svdrp.PluginInfo
 	var tuners []tunerStatus
+	cams := []camSlotStatus{}
 	var disk *svdrp.DiskStat
 	cardStatus := map[string]string{"state": "unbekannt"}
 	mcliInfo := ""
@@ -91,6 +107,13 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, clientIP s
 		// NetCeiver tuner counts via mcli plugin (mcli GETTC returns SVDRP 215, not 900)
 		if resp, err := s.cfg.SVDRP.CachedBackground(ctx, "PLUG mcli GETTC", 5*time.Second); err == nil && resp.OK() {
 			mcliInfo = resp.Text()
+		}
+		// NetCeiver CI/CAM slot status via mcli plugin
+		if resp, err := s.cfg.SVDRP.CachedBackground(ctx, "PLUG mcli CAMS", 2*time.Second); err == nil && (resp.Code == 900 || resp.OK()) {
+			var cr mcliCamsReply
+			if json.Unmarshal([]byte(strings.TrimSpace(resp.Text())), &cr) == nil && cr.Slots != nil {
+				cams = cr.Slots
+			}
 		}
 		// Devices & per-tuner reception via LSTD + femon
 		if resp, err := s.cfg.SVDRP.CachedBackground(ctx, "LSTD", 5*time.Second); err == nil && resp.OK() {
@@ -163,6 +186,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, clientIP s
 		},
 		"card":       cardStatus,
 		"mcli":       mcliInfo,
+		"cams":       cams,
 		"tuners":     tuners,
 		"disk":       disk,
 		"nas":        nasStat,

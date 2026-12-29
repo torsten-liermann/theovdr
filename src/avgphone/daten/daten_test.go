@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -226,7 +227,8 @@ func TestSyncHTTPSVerifyPrivacyRateLimitAndErrors(t *testing.T) {
 		t.Fatal("expected HTTP (non-HTTPS) URL to be rejected")
 	}
 
-	// 8. Missing repository (HTTP 404 on manifest.json.sig / manifest.json) means "keine Neuigkeiten" without error!
+	// 8. Missing repository (HTTP 404 on manifest.json.sig / manifest.json) means "keine Neuigkeiten" without error,
+	// AND must NEVER be treated as a cryptographically verified fetch!
 	mu.Lock()
 	served = map[string][]byte{}
 	mu.Unlock()
@@ -234,8 +236,8 @@ func TestSyncHTTPSVerifyPrivacyRateLimitAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HTTP 404 (missing repo) must not return error, got: %v", err)
 	}
-	if st.LastResult != "keine_neuigkeiten" || st.LastError != "" {
-		t.Fatalf("expected keine_neuigkeiten without error, got: %+v", st)
+	if st.LastResult != "keine_neuigkeiten" || st.LastError != "" || st.Verified {
+		t.Fatalf("expected unverified keine_neuigkeiten without error, got: %+v", st)
 	}
 	if st.Generation != 2 || st.Stand != "2026-12-28" || st.ProviderCount != 1 {
 		t.Fatalf("last good state altered on 404: %+v", st)
@@ -251,17 +253,77 @@ func TestSyncHTTPSVerifyPrivacyRateLimitAndErrors(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when signed manifest references missing 404 payload")
 	}
-	if st.Generation != 2 || st.Stand != "2026-12-28" {
-		t.Fatalf("last good state corrupted on missing payload: %+v", st)
+	if st.Generation != 2 || st.Stand != "2026-12-28" || st.Verified || st.FailedSince == "" || st.LastSuccess == "" {
+		t.Fatalf("unexpected error state after missing payload: %+v", st)
 	}
+	firstFail := st.FailedSince
 
-	// 10. Offline / closed server fails cleanly and preserves last good state!
+	// 10. Offline / closed server fails cleanly, preserves last good state & FailedSince!
+	now = now.Add(2 * time.Hour)
 	ts.Close()
 	st, err = mgr.Sync(context.Background(), true)
 	if err == nil {
 		t.Fatal("expected offline error")
 	}
-	if st.Generation != 2 || st.Stand != "2026-12-28" {
+	if st.Generation != 2 || st.Stand != "2026-12-28" || st.Verified {
 		t.Fatalf("last good state corrupted when offline: %+v", st)
+	}
+	if st.FailedSince != firstFail {
+		t.Fatalf("FailedSince must stay pinned to first failure (%q != %q)", st.FailedSince, firstFail)
+	}
+}
+
+func TestQuerySNTPAndInvalidStratum(t *testing.T) {
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+
+	wantTime := time.Date(2026, 12, 29, 14, 30, 0, 0, time.UTC)
+	var stratum byte = 2
+	var mu sync.Mutex
+
+	go func() {
+		buf := make([]byte, 128)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if n < 48 {
+				continue
+			}
+			mu.Lock()
+			st := stratum
+			mu.Unlock()
+			resp := make([]byte, 48)
+			resp[0] = 0x24 // LI=0, VN=4, Mode=4 (server)
+			resp[1] = st
+			secs := uint32(wantTime.Unix() + ntpUnixEpochOffset)
+			resp[40] = byte(secs >> 24)
+			resp[41] = byte(secs >> 16)
+			resp[42] = byte(secs >> 8)
+			resp[43] = byte(secs)
+			_, _ = pc.WriteTo(resp, addr)
+		}
+	}()
+
+	_, port, _ := net.SplitHostPort(pc.LocalAddr().String())
+	res, err := QuerySNTP(context.Background(), "localhost:"+port)
+	if err != nil {
+		t.Fatalf("QuerySNTP failed: %v", err)
+	}
+	diff := res.Time.Sub(wantTime)
+	if diff < -2*time.Second || diff > 2*time.Second {
+		t.Fatalf("unexpected SNTP time: got %v want ~%v", res.Time, wantTime)
+	}
+
+	// Stratum 0 (Kiss-o'-Death / unsynchronized) must be rejected
+	mu.Lock()
+	stratum = 0
+	mu.Unlock()
+	if _, err := QuerySNTP(context.Background(), "127.0.0.1:"+port); err == nil {
+		t.Fatal("expected stratum 0 SNTP packet to be rejected")
 	}
 }

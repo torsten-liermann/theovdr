@@ -1474,6 +1474,15 @@
         }
         return parts.length ? `${total} Tuner (${parts.join(', ')})` : String(st.mcli).replace(/\s+/g, ' ');
       })();
+      const cams = st.cams || [];
+      const camHTML = cams.length
+        ? cams.map(c => {
+            const detail = c.status === 'ready'
+              ? (c.module ? `${c.module} (${c.statusText || 'bereit'})` : (c.statusText || 'bereit'))
+              : (c.statusText || c.status || 'unbekannt');
+            return `<div class="row-sub">${esc(c.label || ('Schacht ' + (c.slot + 1)))}: ${esc(detail)}</div>`;
+          }).join('')
+        : '<div class="row-sub">Keine CI-Schächte gemeldet</div>';
       const card = st.card || {};
       const cardPairs = Object.entries(card).map(([k, v]) => `${esc(k)}=${esc(v)}`).join(' · ');
 
@@ -1505,6 +1514,10 @@
           ${mcliSummary ? `<div class="row-sub mt-6">NetCeiver (mcli): ${esc(mcliSummary)}</div>` : ''}
         </article>
         <article class="card">
+          <h3>CI-Module (CAM)</h3>
+          ${camHTML}
+        </article>
+        <article class="card">
           <h3>Aufnahmen &amp; Timer</h3>
           <div class="row-title">${st.recordings?.count ?? 0} Aufnahmen im Archiv</div>
           <div class="row-sub">Laufende Aufnahmen: ${(st.recordings?.activeTimers || []).length} · Geplante Timer: ${st.recordings?.scheduledCount ?? 0}</div>
@@ -1523,7 +1536,7 @@
           <h3>Anbieterdaten &amp; Aktualisierung</h3>
           <div class="row-sub" id="datenInfo">Wird geladen...</div>
           <div class="row-sub mt-6" id="updateInfo"></div>
-          <div class="mt-6"><button type="button" id="btnDatenSync" class="btn">Anbieterdaten jetzt prüfen</button></div>
+          <div class="mt-6"><button type="button" id="btnDatenSync" class="btn">Erneut prüfen</button></div>
         </article>
         <article class="card" id="modeCard">
           <h3>Betriebsart &amp; VLC / Kodi (M3U + XMLTV)</h3>
@@ -1559,28 +1572,49 @@
           };
         }
       }).catch(() => {});
+      const fmtIso = (iso) => {
+        if (!iso) return '';
+        const d = new Date(iso);
+        if (isNaN(d.getTime())) return iso;
+        return d.toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+      };
       api('/api/daten').then(d => {
         const el = byId('datenInfo');
         if (el) {
           const labels = {
-            lokal: 'lokal',
-            aktualisiert: 'aktualisiert',
-            keine_neuigkeiten: 'keine Neuigkeiten',
-            uebersprungen_tageslimit: 'aktuell (heute bereits geprüft)',
+            lokal: 'nicht online geprüft',
+            aktualisiert: 'signiert geprüft',
+            keine_neuigkeiten: 'nicht signiert bestätigt (404)',
+            uebersprungen_tageslimit: 'signiert geprüft (heute)',
             nicht_eingerichtet: 'nicht eingerichtet',
-            fehler: 'Fehler',
+            fehler: 'Prüfung fehlgeschlagen',
           };
           const stLabel = labels[d.lastResult] || d.lastResult || 'lokal';
-          el.textContent = `Stand: ${d.stand || '–'} (Gen. ${d.generation || 0}) · ${d.providerCount || 0} Anbieter · Status: ${stLabel}${d.lastError ? ' (' + d.lastError + ')' : ''}`;
+          const ts = d.lastSuccess ? ` · Zuletzt erfolgreich: ${fmtIso(d.lastSuccess)}` : (d.lastCheck ? ` · Letzter Versuch: ${fmtIso(d.lastCheck)}` : '');
+          el.textContent = `Stand: ${d.stand || '–'} (Gen. ${d.generation || 0}) · ${d.providerCount || 0} Anbieter · Status: ${stLabel}${ts}${d.lastError ? ' (' + d.lastError + ')' : ''}`;
         }
       }).catch(() => {});
       api('/api/update').then(u => {
         const el = byId('updateInfo');
         if (!el) return;
         if (u.available) {
-          el.textContent = `Neue Software ${u.latestVersion} (installiert: ${u.currentVersion}, freier Platz: ${u.freeSlot || '–'}) – Installation nur nach Bestätigung am Fernseher.`;
+          const warn = u.checkState === 'error' ? ` (Letzte Online-Prüfung fehlgeschlagen seit ${fmtIso(u.failedSince || u.lastCheck)})` : '';
+          el.textContent = `Neue Software ${u.latestVersion} (installiert: ${u.currentVersion}, freier Platz: ${u.freeSlot || '–'}) – Installation nur nach Bestätigung am Fernseher.${warn}`;
+          el.style.color = '';
+        } else if (u.checkState === 'ok') {
+          el.textContent = `Software ${u.currentVersion || '–'} ist auf dem aktuellen Stand (signiert geprüft${u.lastSuccess ? ' am ' + fmtIso(u.lastSuccess) : ''}, Slot: ${u.activeSlot || 'ram'}).`;
+          el.style.color = 'var(--ok, #4ade80)';
+        } else if (u.checkState === 'error') {
+          const since = u.failedSince ? `seit ${fmtIso(u.failedSince)}` : (u.lastCheck ? `seit ${fmtIso(u.lastCheck)}` : 'Zeitpunkt unbekannt');
+          const lastOk = u.lastSuccess ? ` · Letzte erfolgreiche Prüfung: ${fmtIso(u.lastSuccess)}` : ' · Bisher keine erfolgreiche Prüfung';
+          const errTxt = u.checkError ? ` · Ursache: ${u.checkError}` : '';
+          const hint = u.checkHint ? ` · ${u.checkHint}` : ' · Netzwerk/DNS prüfen und „Erneut prüfen“ klicken.';
+          el.textContent = `Prüfung auf Aktualisierungen nicht möglich (${since}${lastOk})${errTxt}${hint}`;
+          el.style.color = 'var(--err, #f87171)';
         } else {
-          el.textContent = `Software ${u.currentVersion || '–'} aktuell – keine Neuigkeiten (Slot: ${u.activeSlot || 'ram'}).`;
+          const hint = u.checkHint || 'Noch kein signierter Online-Abruf – „Erneut prüfen“ klicken.';
+          el.textContent = `Software ${u.currentVersion || '–'} (Slot: ${u.activeSlot || 'ram'}): aktueller Stand nicht online bestätigt. ${hint}`;
+          el.style.color = 'var(--warn, #facc15)';
         }
       }).catch(() => {});
       const syncBtn = byId('btnDatenSync');
@@ -1589,12 +1623,12 @@
           syncBtn.disabled = true;
           try {
             const r = await api('/api/daten/sync', 'POST', {});
-            if (r.ok && r.status?.lastResult === 'keine_neuigkeiten') {
-              showBanner('Keine Neuigkeiten – aktueller Stand bleibt aktiv.', 'ok');
-            } else if (r.ok) {
-              showBanner('Anbieterdaten geprüft und aktuell.', 'ok');
+            if (r.ok && r.status?.verified) {
+              showBanner('Online-Prüfung erfolgreich (signiert bestätigt).', 'ok');
+            } else if (r.ok && r.status?.lastResult === 'keine_neuigkeiten') {
+              showBanner('Keine signierte Datenquelle erreichbar (404) – Stand nicht online bestätigt.', 'warn');
             } else {
-              showBanner('Anbieterdaten unverändert: ' + (r.error || 'Fehler'), 'warn');
+              showBanner('Prüfung nicht möglich: ' + (r.error || 'Fehler'), 'error');
             }
             loadStatus();
           } catch (e) {

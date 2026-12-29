@@ -360,7 +360,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusOK, updater.UpdateInfo{CurrentVersion: produkt.Version, TVConfirmOnly: true, BlockedReason: "Update-Pruefung nicht aktiv"})
 				return
 			}
-			uCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			uCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			writeJSON(w, http.StatusOK, s.cfg.Updater.Check(uCtx))
 			return
@@ -432,7 +432,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusServiceUnavailable, "Datendienst nicht aktiv")
 			return
 		}
-		syncCtx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		syncCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 		st, err := s.cfg.Daten.Sync(syncCtx, true)
 		if err != nil {

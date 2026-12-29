@@ -49,6 +49,9 @@ func main() {
 		datenSync      = flag.Bool("daten-sync", false, "Anbieter- und Versionsdaten einmalig ueber HTTPS pruefen/laden")
 		datenPersist   = flag.String("daten-persist", "/aufnahme/vdr/daten", "Dauerhaftes Verzeichnis fuer gepruefte Anbieterdaten (nur HDD)")
 		updateCheck    = flag.Bool("update-check", false, "Software-Aktualisierung pruefen und Status als JSON/Text ausgeben")
+		updateRefresh  = flag.Bool("refresh", false, "Vor --update-check zuerst frisch ueber HTTPS abrufen (aktualisiert last-check.json)")
+		sntpSync       = flag.Bool("sntp-sync", false, "Uhrzeit einmalig ueber DNS/SNTP abfragen (mit --sntp-apply uebernehmen)")
+		sntpApply      = flag.Bool("sntp-apply", false, "Abgefragte SNTP-Zeit auf die Systemuhr uebernehmen")
 		updateApply    = flag.Bool("update-apply", false, "Signierte Software-Aktualisierung laden, pruefen und in freien Slot installieren")
 		confirmedAtTV  = flag.Bool("confirmed-at-tv", false, "Ausdrueckliche Bestaetigung am Fernseher (Pflicht fuer --update-apply)")
 		targetVersion  = flag.String("target-version", "", "Optionale Zielversion fuer --update-apply")
@@ -62,6 +65,19 @@ func main() {
 		return
 	}
 
+	if *sntpSync {
+		sntpCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		res, err := daten.SyncClockViaSNTP(sntpCtx, nil, *sntpApply)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "SNTP fehlgeschlagen: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("SNTP OK: server=%s addr=%s utc=%s offset=%s applied=%v\n",
+			res.Server, res.Addr, res.Time.Format(time.RFC3339), res.Offset.Round(time.Millisecond), *sntpApply)
+		return
+	}
+
 	datenMgr := daten.NewManager(daten.Config{
 		PersistDir: *datenPersist,
 	})
@@ -70,6 +86,11 @@ func main() {
 		defer sv.Close()
 		upMgr := updater.NewManager(updater.Config{Daten: datenMgr, SVDRP: sv})
 		if *updateCheck {
+			if *updateRefresh {
+				syncCtx, syncCancel := context.WithTimeout(context.Background(), 20*time.Second)
+				_, _ = datenMgr.Sync(syncCtx, true)
+				syncCancel()
+			}
 			chkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			info := upMgr.Check(chkCtx)

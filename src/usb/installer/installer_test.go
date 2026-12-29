@@ -102,7 +102,15 @@ func TestVerifyFirmwareRejectsUnknownHash(t *testing.T) {
 	}
 }
 
-func TestDiagnosticReportHasNoPersonalData(t *testing.T) {
+func TestDiagnosticReportHasNoPersonalDataAndIncludesLogread(t *testing.T) {
+	td := t.TempDir()
+	fakeLogread := filepath.Join(td, "logread")
+	script := "#!/bin/sh\necho 'Dec 29 14:15:00 reelbox usb: USB_LOGREAD_MARKER ip=192.168.178.99 mac=aa:bb:cc:dd:ee:ff'\n"
+	if err := os.WriteFile(fakeLogread, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", td+":"+os.Getenv("PATH"))
+
 	rep := SystemReport{
 		ProductName:    "TestVDR",
 		ProductVersion: "1.0.0",
@@ -112,7 +120,12 @@ func TestDiagnosticReportHasNoPersonalData(t *testing.T) {
 		},
 	}
 	out := buildDiagnosticReport(rep)
-	if strings.Contains(out, "192.168.1.5") || strings.Contains(out, "aa:bb:cc:dd:ee:ff") {
-		t.Fatalf("diagnostic report leaked IP or MAC: %s", out)
+	if !strings.Contains(out, "USB_LOGREAD_MARKER") {
+		t.Fatalf("diagnostic report missing logread output:\n%s", out)
+	}
+	for _, bad := range []string{"192.168.1.5", "192.168.178.99", "aa:bb:cc:dd:ee:ff"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("diagnostic report leaked %q: %s", bad, out)
+		}
 	}
 }

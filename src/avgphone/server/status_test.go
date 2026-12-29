@@ -55,6 +55,8 @@ func startMockSVDRPForStatus(t *testing.T) (string, func()) {
 					case cmd == "PLUG mcli GETTC":
 						// Authentic mcli SVDRP reply uses code 215, NOT 900!
 						_, _ = io.WriteString(c, "215-DVB_C_DEVICES=3\r\n215-DVB_S_DEVICES=0\r\n215-DVB_S2_DEVICES=0\r\n215 DVB_T_DEVICES=0\r\n")
+					case cmd == "PLUG mcli CAMS":
+						_, _ = io.WriteString(c, "900 {\"netceivers\":1,\"slots\":[{\"slot\":1,\"label\":\"Oberer Schacht\",\"status\":\"missing\",\"statusText\":\"kein Modul\",\"module\":\"\",\"useSids\":0,\"maxSids\":4},{\"slot\":0,\"label\":\"Unterer Schacht\",\"status\":\"ready\",\"statusText\":\"bereit\",\"module\":\"Troja 3.19\",\"useSids\":0,\"maxSids\":4}]}\r\n")
 					case cmd == "LSTD":
 						_, _ = io.WriteString(c, "250-1 [DP] \r\n250-2 [--] netceiver 2\r\n250-3 [--] netceiver 3\r\n250-4 [--] netceiver 4\r\n250-5 [--] \r\n250 6 [--] \r\n")
 					case strings.HasPrefix(cmd, "PLUG femon STAT 1"), strings.HasPrefix(cmd, "PLUG femon STAT 2"), strings.HasPrefix(cmd, "PLUG femon STAT 3"):
@@ -143,6 +145,7 @@ func TestStatusMcli215AndHalfCloseHTTP10(t *testing.T) {
 		VDRError  string            `json:"vdrError"`
 		Card      map[string]string `json:"card"`
 		MCLI      string            `json:"mcli"`
+		Cams      []camSlotStatus   `json:"cams"`
 		Tuners    []tunerStatus     `json:"tuners"`
 	}
 	if err := json.Unmarshal([]byte(parts[1]), &st); err != nil {
@@ -157,6 +160,10 @@ func TestStatusMcli215AndHalfCloseHTTP10(t *testing.T) {
 	}
 	if !strings.Contains(st.MCLI, "DVB_C_DEVICES=3") {
 		t.Fatalf("expected mcli to contain DVB_C_DEVICES=3 (from SVDRP 215), got %q", st.MCLI)
+	}
+	if len(st.Cams) != 2 || st.Cams[0].Label != "Oberer Schacht" || st.Cams[0].StatusText != "kein Modul" ||
+		st.Cams[1].Label != "Unterer Schacht" || st.Cams[1].Module != "Troja 3.19" || st.Cams[1].StatusText != "bereit" {
+		t.Fatalf("unexpected cams in status: %+v", st.Cams)
 	}
 	// Empty placeholder LSTD slots (#5, #6 without name/status/signal) should not clutter tuners.
 	for _, tn := range st.Tuners {

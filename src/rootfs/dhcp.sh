@@ -43,7 +43,7 @@ withdraw_iface() {
     ip -4 addr flush dev "$dev" scope global 2>/dev/null || :
     if [ "$(cat "$lan_file" 2>/dev/null || :)" = "$dev" ]; then
         ip -4 route del default dev "$dev" 2>/dev/null || :
-        rm -f "$addr_file" "$lan_file"
+        rm -f "$addr_file" "$lan_file" /etc/resolv.conf /run/net.ntp
         /usr/bin/sshd-sync || :
     fi
 }
@@ -117,11 +117,21 @@ if [ -n "${router:-}" ] && [ "${router:-}" != "-" ]; then
     ip -4 route replace default via "$gw" dev "$iface" 2>/dev/null || :
 fi
 if [ -n "${dns:-}" ] && [ "${dns:-}" != "-" ]; then
-    : >/run/resolv.tmp
-    for ns in $dns; do
-        printf 'nameserver %s\n' "$ns" >>/run/resolv.tmp
-    done
-    mv -f /run/resolv.tmp /etc/resolv.conf 2>/dev/null || :
+    (
+        umask 022
+        : >/etc/resolv.conf.tmp
+        printf 'options timeout:2 attempts:2\n' >>/etc/resolv.conf.tmp
+        for ns in $dns; do
+            case "$ns" in
+                *[!0-9a-fA-F.:]*|""|"-") continue ;;
+            esac
+            printf 'nameserver %s\n' "$ns" >>/etc/resolv.conf.tmp
+        done
+        mv -f /etc/resolv.conf.tmp /etc/resolv.conf
+    ) 2>/dev/null || :
+fi
+if [ -n "${ntpsrv:-}" ] && [ "${ntpsrv:-}" != "-" ]; then
+    (umask 022; printf '%s\n' "$ntpsrv" >/run/net.ntp.tmp && mv -f /run/net.ntp.tmp /run/net.ntp) 2>/dev/null || :
 fi
 
 /usr/sbin/ethtool -s "$iface" wol g 2>/dev/null || :

@@ -1,0 +1,74 @@
+# Verhindert FD-Leck/Blockade in mmi_open_menu_session, meldet Fehler in mmi_cam_reset/reinit
+# korrekt als -1 statt 0 und schuetzt das CAM-Array in recv_ccpp.c vor Ueberlauf.
+diff -ruN --no-dereference a/lib/mmi_handler.c b/lib/mmi_handler.c
+--- a/lib/mmi_handler.c	2025-08-06 14:14:54.000000000 +0200
++++ b/lib/mmi_handler.c	2026-12-29 13:38:58.301637957 +0100
+@@ -56,6 +56,10 @@
+ 	}
+ 
+ 	sockfd = socket (PF_INET6, SOCK_STREAM, 0);
++	if (sockfd < 0) {
++		dbg ("Failed to create NetCeiver MMI socket\n");
++		return -1;
++	}
+ 	j = 1;
+ 	if (setsockopt (sockfd, SOL_SOCKET, SO_REUSEADDR, (_SOTYPE) & j, sizeof (j)) < 0) {
+ 		err ("setsockopt REUSEADDR\n");
+@@ -65,6 +69,15 @@
+ 	if (setsockopt (sockfd, SOL_SOCKET, TCP_NODELAY, (_SOTYPE) & j, sizeof (j)) < 0) {
+ 		warn ("setsockopt TCP_NODELAY\n");
+ 	}
++#ifndef WIN32
++	{
++		struct timeval tv;
++		tv.tv_sec = 3;
++		tv.tv_usec = 0;
++		setsockopt (sockfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof (tv));
++		setsockopt (sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof (tv));
++	}
++#endif
+ 
+ 	dbg ("Connect To: %s\n", uuid);
+ 
+@@ -79,6 +92,7 @@
+ 	ret = connect (sockfd, (struct sockaddr *) &addr, sizeof (struct sockaddr_in6));
+ 	if (ret < 0) {
+ 		dbg ("Failed to access NetCeiver MMI support\n");
++		closesocket (sockfd);
+ 		return -1;
+ 	}
+ 	//send init cmd
+@@ -108,8 +122,9 @@
+ 	int cmd = (slot << 12) | 0xfff;
+ 	printf ("Reseting slot %d (cmd %x)...\n", slot, cmd);
+ 	int sock = mmi_open_menu_session (uuid, intf, port, cmd);
+-	if (sock < 1) {
++	if (sock < 0) {
+ 		printf ("Unable to reset slot %d on netceiver %s...\n", slot, uuid);
++		return -1;
+ 	}
+ 	closesocket (sock);
+ 	return 0;
+@@ -120,8 +135,9 @@
+ 	int cmd = (slot << 12) | 0xeee;
+ 	printf ("Reinitializing slot %d (cmd %x)...\n", slot, cmd);
+ 	int sock = mmi_open_menu_session (uuid, intf, port, cmd);
+-	if (sock < 1) {
++	if (sock < 0) {
+ 		printf ("Unable to reset slot %d on netceiver %s...\n", slot, uuid);
++		return -1;
+ 	}
+ 	closesocket (sock);
+ 	return 0;
+diff -ruN --no-dereference a/lib/recv_ccpp.c b/lib/recv_ccpp.c
+--- a/lib/recv_ccpp.c	2026-12-29 13:38:58.289637977 +0100
++++ b/lib/recv_ccpp.c	2026-12-29 13:38:58.301637957 +0100
+@@ -995,7 +995,7 @@
+ 						cur_node = cur_node->next;
+ 					}			
+ 				//CAM start
+-				} else if (c.str && !(xmlStrcmp (c.str, (xmlChar *) "CAM"))) {
++				} else if (c.str && !(xmlStrcmp (c.str, (xmlChar *) "CAM")) && nc_info->cam_num < CA_MAX_SLOTS) {
+ 					cur_node = cur_node->children;
+ 					cam_info_t *cam = nc_info->cam + nc_info->cam_num;
+ 					while(cur_node) {

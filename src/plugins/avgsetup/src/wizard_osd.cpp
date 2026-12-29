@@ -474,7 +474,7 @@ void cAvgSetupOsd::Show()
         resetError_.clear();
         dirty_ = true;
     } else if (mode_ == OsdMode::SoftwareUpdate) {
-        RefreshSoftwareUpdateInfo();
+        RefreshSoftwareUpdateInfo(false);
         dirty_ = true;
     }
     Draw();
@@ -1241,8 +1241,35 @@ void cAvgSetupOsd::Draw()
     lastRedrawMs_ = NowMs();
 }
 
-void cAvgSetupOsd::RefreshSoftwareUpdateInfo()
+static std::string FormatIsoLocalShort(const std::string &iso)
 {
+    if (iso.size() < 19) return iso;
+    struct tm tmv{};
+    if (sscanf(iso.c_str(), "%4d-%2d-%2dT%2d:%2d:%2d",
+               &tmv.tm_year, &tmv.tm_mon, &tmv.tm_mday,
+               &tmv.tm_hour, &tmv.tm_min, &tmv.tm_sec) != 6) {
+        return iso;
+    }
+    tmv.tm_year -= 1900;
+    tmv.tm_mon -= 1;
+    time_t utc = timegm(&tmv);
+    if (utc <= 0) return iso;
+    struct tm loc{};
+    localtime_r(&utc, &loc);
+    char out[64];
+    snprintf(out, sizeof(out), "%02d.%02d.%04d %02d:%02d",
+             loc.tm_mday, loc.tm_mon + 1, loc.tm_year + 1900, loc.tm_hour, loc.tm_min);
+    return std::string(out);
+}
+
+void cAvgSetupOsd::RefreshSoftwareUpdateInfo(bool forceRefresh)
+{
+    if (forceRefresh && osd_ && pm_) {
+        upd_.checking = true;
+        dirty_ = true;
+        Draw();
+    }
+
     upd_ = UpdateUiState{};
     upd_.currentVersion = ReadFirstLine("/etc/vdr-version");
     if (upd_.currentVersion.empty()) upd_.currentVersion = PRODUKT_VERSION;
@@ -1250,10 +1277,15 @@ void cAvgSetupOsd::RefreshSoftwareUpdateInfo()
     if (upd_.activeSlot == "vdr_a") upd_.freeSlot = "vdr_b";
     else if (upd_.activeSlot == "vdr_b") upd_.freeSlot = "vdr_a";
 
-    FILE *fp = popen("/usr/bin/avgphone --update-check 2>/dev/null", "r");
+    const char *cmd = forceRefresh
+        ? "/usr/bin/avgphone --update-check --refresh 2>/dev/null"
+        : "/usr/bin/avgphone --update-check 2>/dev/null";
+    FILE *fp = popen(cmd, "r");
     if (!fp) {
         upd_.loaded = true;
-        upd_.blockedReason = "Pruefprogramm /usr/bin/avgphone nicht verfuegbar.";
+        upd_.checkState = "error";
+        upd_.checkError = "Prüfprogramm /usr/bin/avgphone nicht verfügbar.";
+        upd_.checkHint = "Systemzustand prüfen und später erneut versuchen.";
         return;
     }
     std::string raw;
@@ -1262,7 +1294,7 @@ void cAvgSetupOsd::RefreshSoftwareUpdateInfo()
         raw.append(buf, n);
         if (raw.size() > 65536) break;
     }
-    pclose(fp);
+    int prc = pclose(fp);
 
     auto extractStr = [&](const char *key) -> std::string {
         std::string needle = std::string("\"") + key + "\":";
@@ -1274,7 +1306,10 @@ void cAvgSetupOsd::RefreshSoftwareUpdateInfo()
         p++;
         std::string out;
         while (p < raw.size() && raw[p] != '"') {
-            if (raw[p] == '\\' && p + 1 < raw.size()) { p++; }
+            if (raw[p] == '\\' && p + 1 < raw.size()) {
+                p++;
+                if (raw[p] == 'n') { out.push_back(' '); p++; continue; }
+            }
             out.push_back(raw[p++]);
         }
         return out;
@@ -1289,6 +1324,12 @@ void cAvgSetupOsd::RefreshSoftwareUpdateInfo()
     };
 
     upd_.loaded = true;
+    if (prc != 0 || raw.find('{') == std::string::npos) {
+        upd_.checkState = "error";
+        upd_.checkError = "Prüfergebnis konnte nicht abgerufen werden.";
+        upd_.checkHint = "Netzwerk, Router/DNS prüfen und Gelb (Erneut prüfen) drücken.";
+        return;
+    }
     std::string cv = extractStr("currentVersion");
     if (!cv.empty()) upd_.currentVersion = cv;
     upd_.available = extractBool("available");
@@ -1300,6 +1341,13 @@ void cAvgSetupOsd::RefreshSoftwareUpdateInfo()
     std::string fs = extractStr("freeSlot");
     if (!fs.empty()) upd_.freeSlot = fs;
     upd_.blockedReason = extractStr("blockedReason");
+    upd_.checkState = extractStr("checkState");
+    if (upd_.checkState.empty()) upd_.checkState = "unverified";
+    upd_.checkError = extractStr("checkError");
+    upd_.lastCheck = extractStr("lastCheck");
+    upd_.lastSuccess = extractStr("lastSuccess");
+    upd_.failedSince = extractStr("failedSince");
+    upd_.checkHint = extractStr("checkHint");
 
     // Extract "changes": [ "...", "..." ]
     auto cp = raw.find("\"changes\":");
@@ -1357,6 +1405,15 @@ void cAvgSetupOsd::DrawSoftwareUpdate()
     DrawHeader(std::string(PRODUKT_NAME) + " · Aktualisierung", "Version " + upd_.currentVersion, 0, 0);
     int y = kHeaderH + 18;
 
+    if (upd_.checking) {
+        DrawCard(kMarginX, y + 40, kW - 2 * kMarginX, 130, kSurface, kHighlight);
+        pm_->DrawText(cPoint(kMarginX + 20, y + 66), "Prüfe auf Aktualisierungen...", kHighlight, kSurface, fHead_);
+        pm_->DrawText(cPoint(kMarginX + 20, y + 106),
+                      "Verbinde über HTTPS und prüfe Ed25519-Signatur...", kText, kSurface, fBody_);
+        DrawFooter(nullptr, nullptr, nullptr, nullptr);
+        return;
+    }
+
     if (upd_.running) {
         DrawCard(kMarginX, y + 40, kW - 2 * kMarginX, 150, kSurface, kHighlight);
         pm_->DrawText(cPoint(kMarginX + 20, y + 66), "Aktualisierung läuft...", kHighlight, kSurface, fHead_);
@@ -1370,18 +1427,66 @@ void cAvgSetupOsd::DrawSoftwareUpdate()
     }
 
     if (!upd_.available) {
-        DrawCard(kMarginX, y, kW - 2 * kMarginX, 130, kInfoBg, clrGreen);
-        pm_->DrawText(cPoint(kMarginX + 18, y + 18), "Ihre Software ist auf dem aktuellen Stand.", kText, kInfoBg, fSub_);
-        char line[128];
-        snprintf(line, sizeof(line), "Installierte Version: %s · Aktiver Platz: %s",
+        char verLine[128];
+        snprintf(verLine, sizeof(verLine), "Installierte Version: %s · Aktiver Platz: %s",
                  upd_.currentVersion.c_str(), upd_.activeSlot.empty() ? "ram" : upd_.activeSlot.c_str());
-        pm_->DrawText(cPoint(kMarginX + 18, y + 54), line, kTextMuted, kInfoBg, fBody_);
-        if (!upd_.blockedReason.empty()) {
-            pm_->DrawText(cPoint(kMarginX + 18, y + 86),
-                          FitText(upd_.blockedReason, kW - 2 * kMarginX - 36, fSmall_).c_str(), kTextSoft, kInfoBg, fSmall_);
+
+        if (upd_.checkState == "ok") {
+            DrawCard(kMarginX, y, kW - 2 * kMarginX, 140, kInfoBg, clrGreen);
+            pm_->DrawText(cPoint(kMarginX + 18, y + 18), "Ihre Software ist auf dem aktuellen Stand.", kText, kInfoBg, fSub_);
+            pm_->DrawText(cPoint(kMarginX + 18, y + 54), verLine, kTextMuted, kInfoBg, fBody_);
+            std::string okTs = upd_.lastSuccess.empty()
+                ? "Signierte Online-Prüfung bestätigt."
+                : ("Zuletzt signiert geprüft: " + FormatIsoLocalShort(upd_.lastSuccess));
+            pm_->DrawText(cPoint(kMarginX + 18, y + 90),
+                          FitText(okTs, kW - 2 * kMarginX - 36, fSmall_).c_str(), kTextSoft, kInfoBg, fSmall_);
+        } else if (upd_.checkState == "error") {
+            DrawCard(kMarginX, y, kW - 2 * kMarginX, 236, kErrBg, clrRed);
+            pm_->DrawText(cPoint(kMarginX + 18, y + 16), "Prüfung auf Aktualisierungen nicht möglich.", kText, kErrBg, fSub_);
+            std::string sinceLine;
+            if (!upd_.failedSince.empty() && !upd_.lastSuccess.empty()) {
+                sinceLine = "Fehlgeschlagen seit " + FormatIsoLocalShort(upd_.failedSince)
+                          + " · Zuletzt erfolgreich: " + FormatIsoLocalShort(upd_.lastSuccess);
+            } else if (!upd_.failedSince.empty()) {
+                sinceLine = "Fehlgeschlagen seit " + FormatIsoLocalShort(upd_.failedSince)
+                          + " (bisher keine erfolgreiche Prüfung)";
+            } else if (!upd_.lastCheck.empty()) {
+                sinceLine = "Letzter Versuch: " + FormatIsoLocalShort(upd_.lastCheck)
+                          + " (bisher keine erfolgreiche Prüfung)";
+            } else {
+                sinceLine = "Noch keine erfolgreiche Online-Prüfung.";
+            }
+            pm_->DrawText(cPoint(kMarginX + 18, y + 52),
+                          FitText(sinceLine, kW - 2 * kMarginX - 36, fBody_).c_str(), kText, kErrBg, fBody_);
+            pm_->DrawText(cPoint(kMarginX + 18, y + 86), verLine, kTextMuted, kErrBg, fSmall_);
+            if (!upd_.checkError.empty()) {
+                pm_->DrawText(cPoint(kMarginX + 18, y + 116),
+                              FitText("Ursache: " + upd_.checkError, kW - 2 * kMarginX - 36, fSmall_).c_str(),
+                              kTextMuted, kErrBg, fSmall_);
+            }
+            std::string hint = !upd_.checkHint.empty()
+                ? upd_.checkHint
+                : "Netzwerk, Router/DNS und Internetverbindung prüfen, danach Gelb (Erneut prüfen) drücken.";
+            pm_->DrawText(cPoint(kMarginX + 18, y + 154),
+                          FitText("Was tun: " + hint, kW - 2 * kMarginX - 36, fBody_).c_str(),
+                          kHighlight, kErrBg, fBody_);
+            pm_->DrawText(cPoint(kMarginX + 18, y + 190),
+                          "Gelb (Erneut prüfen) startet eine neue Online-Abfrage.",
+                          kTextSoft, kErrBg, fSmall_);
         } else {
-            pm_->DrawText(cPoint(kMarginX + 18, y + 86),
-                          "Keine Neuigkeiten.", kTextSoft, kInfoBg, fSmall_);
+            DrawCard(kMarginX, y, kW - 2 * kMarginX, 196, kWarnBg, clrYellow);
+            pm_->DrawText(cPoint(kMarginX + 18, y + 16), "Aktueller Stand nicht online bestätigt.", kWarnFg, kWarnBg, fSub_);
+            std::string tsLine = upd_.lastCheck.empty()
+                ? "Bisher wurde noch keine signierte Online-Prüfung durchgeführt."
+                : ("Letzter Versuch: " + FormatIsoLocalShort(upd_.lastCheck) + " (ohne signierte Bestätigung).");
+            pm_->DrawText(cPoint(kMarginX + 18, y + 52),
+                          FitText(tsLine, kW - 2 * kMarginX - 36, fBody_).c_str(), kWarnFg, kWarnBg, fBody_);
+            pm_->DrawText(cPoint(kMarginX + 18, y + 86), verLine, kWarnFg, kWarnBg, fSmall_);
+            std::string hint = !upd_.checkHint.empty()
+                ? upd_.checkHint
+                : "Internetverbindung prüfen und Gelb (Erneut prüfen) drücken.";
+            pm_->DrawText(cPoint(kMarginX + 18, y + 124),
+                          FitText("Was tun: " + hint, kW - 2 * kMarginX - 36, fBody_).c_str(), kText, kWarnBg, fBody_);
         }
         DrawFooter("Schließen", nullptr, "Erneut prüfen", nullptr);
         return;
@@ -1442,9 +1547,9 @@ void cAvgSetupOsd::DrawSoftwareUpdate()
 
 eOSState cAvgSetupOsd::ProcessSoftwareUpdateKey(eKeys Key)
 {
-    if (upd_.running) return osContinue;
+    if (upd_.running || upd_.checking) return osContinue;
     if (Key == kYellow) {
-        RefreshSoftwareUpdateInfo();
+        RefreshSoftwareUpdateInfo(true);
         dirty_ = true;
         return osContinue;
     }

@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -80,6 +81,12 @@ type UpdateInfo struct {
 	CanInstall     bool     `json:"canInstall"`
 	BlockedReason  string   `json:"blockedReason,omitempty"`
 	TVConfirmOnly  bool     `json:"tvConfirmOnly"`
+	CheckState     string   `json:"checkState"`            // "ok", "error", "unverified"
+	CheckError     string   `json:"checkError,omitempty"`
+	LastCheck      string   `json:"lastCheck,omitempty"`
+	LastSuccess    string   `json:"lastSuccess,omitempty"`
+	FailedSince    string   `json:"failedSince,omitempty"`
+	CheckHint      string   `json:"checkHint,omitempty"`
 }
 
 // StagedUpdate represents a verified downloaded release image ready for slot flashing.
@@ -154,8 +161,14 @@ func (m *Manager) buildHTTPClient() *http.Client {
 			}
 		}
 	}
+	dialer := &net.Dialer{
+		Timeout:       6 * time.Second,
+		KeepAlive:     0,
+		FallbackDelay: 300 * time.Millisecond,
+	}
 	return &http.Client{
 		Transport: &http.Transport{
+			DialContext:         dialer.DialContext,
 			TLSClientConfig:     tlsCfg,
 			DisableKeepAlives:   true,
 			TLSHandshakeTimeout: 8 * time.Second,
@@ -339,7 +352,26 @@ func (m *Manager) CheckRecordingGuard(ctx context.Context) string {
 	return ""
 }
 
-// Check inspects the locally verified versionen.json against the installed version.
+func checkHintForError(errMsg string) string {
+	low := strings.ToLower(errMsg)
+	switch {
+	case strings.Contains(low, "no such host") || strings.Contains(low, "lookup "):
+		return "Namensauflösung (DNS) fehlgeschlagen. Netzwerk, Router/DNS und Internetverbindung prüfen, danach erneut prüfen."
+	case strings.Contains(low, "certificate") || strings.Contains(low, "x509") || strings.Contains(low, "tls"):
+		return "Sichere HTTPS-Verbindung fehlgeschlagen. Uhrzeit/Datum und Internetverbindung prüfen, danach erneut prüfen."
+	case strings.Contains(low, "dial tcp") || strings.Contains(low, "connect:") || strings.Contains(low, "unreachable") || strings.Contains(low, "timeout") || strings.Contains(low, "deadline exceeded"):
+		return "Netzwerk- und Internetverbindung prüfen, danach erneut prüfen."
+	case strings.Contains(low, "ed25519") || strings.Contains(low, "signatur ungueltig") || strings.Contains(low, "signaturformat") || strings.Contains(low, "sha-256") || strings.Contains(low, "rueckschritt"):
+		return "Signatur- oder Prüfsummenfehler beim Abruf. Später erneut prüfen."
+	case strings.Contains(low, "schluessel"):
+		return "Öffentlicher Prüfschlüssel fehlt oder ist ungültig."
+	default:
+		return "Netzwerk- und Internetverbindung prüfen, danach erneut prüfen."
+	}
+}
+
+// Check inspects the locally verified versionen.json against the installed version
+// and reports the cryptographic verification status of the last online check.
 func (m *Manager) Check(ctx context.Context) UpdateInfo {
 	cur := m.currentVersion()
 	active, free := m.detectSlots()
@@ -348,11 +380,30 @@ func (m *Manager) Check(ctx context.Context) UpdateInfo {
 		ActiveSlot:     active,
 		FreeSlot:       free,
 		TVConfirmOnly:  true,
+		CheckState:     "unverified",
+		CheckHint:      "Noch kein erfolgreich signierter Online-Abruf. Internetverbindung prüfen und ‚Erneut prüfen‘ wählen.",
+	}
+
+	if m.cfg.Daten != nil {
+		ds := m.cfg.Daten.Status()
+		info.LastCheck = ds.LastCheck
+		info.LastSuccess = ds.LastSuccess
+		info.FailedSince = ds.FailedSince
+		if ds.Verified {
+			info.CheckState = "ok"
+			info.CheckHint = ""
+		} else if ds.LastResult == "fehler" || ds.LastResult == "nicht_eingerichtet" {
+			info.CheckState = "error"
+			info.CheckError = ds.LastError
+			info.CheckHint = checkHintForError(ds.LastError)
+		} else {
+			info.CheckState = "unverified"
+			info.CheckHint = "Noch kein erfolgreich signierter Online-Abruf. Internetverbindung prüfen und ‚Erneut prüfen‘ wählen."
+		}
 	}
 
 	doc, err := m.loadVersionen()
 	if err != nil || len(doc.Versionen) == 0 {
-		// Noch kein Repository oder noch keine Eintraege -> keine Neuigkeiten, ohne Fehlermeldung.
 		return info
 	}
 

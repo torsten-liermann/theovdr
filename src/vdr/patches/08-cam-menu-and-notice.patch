@@ -1,0 +1,60 @@
+# Einstellungen -> CAM oeffnet das NetCeiver-CI-Menue (mcli), wenn VDR keine lokalen
+# DVB-CAM-Schaechte hat; kurze deutsche Meldung bei verschluesseltem Sender ohne passendes CI-Modul.
+diff -ruN --no-dereference a/device.c b/device.c
+--- a/device.c	2026-12-29 13:38:58.445637721 +0100
++++ b/device.c	2026-12-29 13:38:58.509637616 +0100
+@@ -852,7 +852,21 @@
+   for (int i = 3; i--;) {
+       switch (SetChannel(Channel, LiveView)) {
+         case scrOk:           return true;
+-        case scrNotAvailable: Skins.QueueMessage(mtInfo, tr("Channel not available!"));
++        case scrNotAvailable:
++                              if (LiveView && Channel && Channel->Ca() >= CA_ENCRYPTED_MIN) {
++                                 bool hasTransponder = false;
++                                 for (int k = 0; k < numDevices; k++) {
++                                     if (device[k] && device[k]->ProvidesTransponder(Channel)) {
++                                        hasTransponder = true;
++                                        break;
++                                        }
++                                     }
++                                 if (hasTransponder) {
++                                    Skins.QueueMessage(mtInfo, tr("Encrypted channel - no matching CI module"));
++                                    return false;
++                                    }
++                                 }
++                              Skins.QueueMessage(mtInfo, tr("Channel not available!"));
+                               return false;
+         case scrNoTransfer:   Skins.QueueMessage(mtError, tr("Can't start Transfer Mode!"));
+                               return false;
+diff -ruN --no-dereference a/menu.c b/menu.c
+--- a/menu.c	2026-12-29 13:38:58.445637721 +0100
++++ b/menu.c	2026-12-29 13:38:58.509637616 +0100
+@@ -4714,7 +4714,17 @@
+     case osUser2: return AddSubMenu(new cMenuSetupEPG);
+     case osUser3: return AddSubMenu(new cMenuSetupDVB);
+     case osUser4: return AddSubMenu(new cMenuSetupLNB);
+-    case osUser5: return AddSubMenu(new cMenuSetupCAM);
++    case osUser5:
++         if (CamSlots.Count() == 0) {
++            if (cPlugin *p = cPluginManager::GetPlugin("mcli")) {
++               if (cOsdObject *obj = p->MainMenuAction()) {
++                  if (cOsdMenu *menu = dynamic_cast<cOsdMenu *>(obj))
++                     return AddSubMenu(menu);
++                  delete obj;
++                  }
++               }
++            }
++         return AddSubMenu(new cMenuSetupCAM);
+     case osUser6: return AddSubMenu(new cMenuSetupRecord);
+     case osUser7: return AddSubMenu(new cMenuSetupReplay);
+     case osUser8: return AddSubMenu(new cMenuSetupMisc);
+diff -ruN --no-dereference a/po/de_DE.po b/po/de_DE.po
+--- a/po/de_DE.po	2026-12-22 09:21:55.639462735 +0100
++++ b/po/de_DE.po	2026-12-29 13:38:58.509637616 +0100
+@@ -1754,3 +1754,6 @@
+ 
+ msgid "free"
+ msgstr "frei"
++
++msgid "Encrypted channel - no matching CI module"
++msgstr "Verschlüsselter Sender - kein passendes CI-Modul"

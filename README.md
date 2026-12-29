@@ -2,7 +2,7 @@
 
 **VDR für die ReelBox Avantgarde II**
 
-Projektseite mit Bildern: <https://theovdr.liermann-it.de> · Repository: `https://github.com/torsten-liermann/theovdr` · Aktuelle Version: **1.0.3**
+Projektseite mit Bildern: <https://theovdr.liermann-it.de> · Repository: `https://github.com/torsten-liermann/theovdr` · Aktuelle Version: **1.0.4**
 
 TheoVDR ist ein eigenständiges, aus dem RAM startendes Linux-/VDR-System auf Basis von **VDR 2.8.4** und **Debian 12 (bookworm)** für die **ReelBox Avantgarde II**. Die Box läuft vollständig ohne externen Server, NAS oder Netzstart – mit Fernsehbild über die HD-Erweiterungskarte (eHD), Original-Reel-Fernbedienung, kompakter Programm-Matrix, Timern, Suchtimern, Aufnahmearchiv, Web-App im Heimnetz und A/B-Aktualisierungen mit automatischem Rückfall.
 
@@ -11,8 +11,8 @@ TheoVDR ist ein eigenständiges, aus dem RAM startendes Linux-/VDR-System auf Ba
 ## Unterstützte Hardware – ehrlicher Stand
 
 - **Am Gerät geprüft:** bisher ausschließlich **eine** ReelBox Avantgarde II mit Hauptplatine **Kontron KT690/mITX** (AMD RS690 / SB600, PCI `1002:7910`), verbauter HD-Erweiterungskarte **Reel eHD / Micronas DeCypher 8100** (PCI `1905:8100`), Frontpanel an `/dev/ttyS1` und internem **NetCeiver mit drei DVB-C-Tunern**.
-- **USB-Stick:** Start, Sendersuche und Fernsehbild vom Stick sind auf dieser Box geprüft (29.12.2026), Sicherung und Installation auf die Festplatte bisher nur in QEMU.
-- **CI-Module (CAM):** Ein Modul im NetCeiver wird erkannt und sein Menü lässt sich über **Menü → CI-Modul** öffnen. Die Entschlüsselung ist noch nicht geprüft.
+- **USB-Stick:** Start über F11, Ersteinrichtung, Sendersuche, Bild, Ton und Fernbedienung vom Stick sind auf dieser Box geprüft (29.12.2026, Version 1.0.3), Sicherung, Installation und Aktualisierung der Festplatte vom Stick bisher nur in QEMU.
+- **CI-Module (CAM):** Zwei Module im NetCeiver (Troja 3.19, AlphaCrypt Light) werden erkannt, das Menü des Moduls lässt sich über **Menü → CI-Modul** öffnen. Die Entschlüsselung ist mangels Abo-Karte nicht geprüft.
 - **Aus Quellen belegt, aber noch nicht an realer Hardware geprüft:** ältere Avantgarde-Hauptplatinen vom Typ **Kontron 986LCD-M/mITX** (Intel 945GM, PCI `8086:27a0`, Frontpanel an `/dev/ttyS2`, Treiber `ata_piix`/`ahci`/`e1000`/`e1000e`/`sky2`/`iTCO_wdt` sind enthalten) sowie DVB-S/S2-Tuner im NetCeiver (bisher nur im Labor-Simulator geprüft).
 - **Nicht unterstützt:** ReelBox Avantgarde III / NetClient 2 (Intel CE4100/ICE, PCI `8086:0709`).
 - **Abweichende Ausstattungen** werden beim Start, im USB-Assistenten und in der Web-App automatisch erkannt und ehrlich gemeldet. Für Fehlerberichte erzeugt TheoVDR einen **Diagnosebericht ohne persönliche Angaben** (keine IP-/MAC-Adressen, Seriennummern, Aufnahmenamen oder Kennwörter) über `http://<Box-IP>:8089/api/diagnose` oder im USB-Startmenü.
@@ -33,7 +33,7 @@ Die proprietäre Firmware der HD-Erweiterungskarte (Micronas DeCypher 8100 / Ree
 
 ## Schnellstart ohne Netzstart (USB-Stick)
 
-1. Das USB-Stick-Abbild **`theovdr-1.0.3-usb.img`** aus den [Releases](https://github.com/torsten-liermann/theovdr/releases) laden (oder selbst mit `./build.sh all` auf Debian 12 bauen).
+1. Das USB-Stick-Abbild **`theovdr-1.0.4-usb.img`** aus den [Releases](https://github.com/torsten-liermann/theovdr/releases) laden (oder selbst mit `./build.sh all` auf Debian 12 bauen).
 2. Abbild unter **Windows** (Rufus / balenaEtcher), **macOS** (balenaEtcher / `dd`) oder **Linux** (`dd`) auf einen USB-Stick schreiben.
 3. ReelBox Avantgarde II vom USB-Stick starten (BIOS-Bootmenü). Die Schritte erscheinen am Fernseher (sofern Firmware vorhanden) und am VGA-Ausgang und lassen sich per **Reel-Fernbedienung** oder **Tastatur** bedienen.
 4. **Zuerst ausprobieren:** Im Startmenü *„Zuerst vom USB-Stick ausprobieren“* wählen – alle internen Festplatten bleiben strikt schreibgeschützt (`ro`).
@@ -49,7 +49,7 @@ TheoVDR lässt sich vollständig auf einem gewöhnlichen **Debian 12 (bookworm, 
 
 ```bash
 ./build.sh deps   # Prüft benötigte Debian-12-Pakete
-./build.sh all    # Baut theovdr-1.0.3-public.zst, theovdr-1.0.3-usb.img und theovdr-1.0.3-quellen.tar.xz
+./build.sh all    # Baut theovdr-1.0.4-public.zst, theovdr-1.0.4-usb.img und theovdr-1.0.4-quellen.tar.xz
 ./build.sh check  # Unit-Tests + Datenschutz-/Lizenzprüfung + Vollbau
 ```
 
@@ -95,7 +95,7 @@ Die Eigenentwicklungen dieses Projekts stehen unter der **GNU General Public Lic
 
 **TheoVDR – VDR for the ReelBox Avantgarde II**
 
-TheoVDR is a standalone RAM-booting Linux/VDR 2.8.4 firmware image for the **ReelBox Avantgarde II**, built on standard Debian 12 (bookworm) with full source code, patches, provider frequency data (`daten/`), A/B failsafe updates, a local web app (`:8089/tv`), and a bootable USB installer (`theovdr-1.0.3-usb.img`) writable from Windows, macOS, and Linux.
+TheoVDR is a standalone RAM-booting Linux/VDR 2.8.4 firmware image for the **ReelBox Avantgarde II**, built on standard Debian 12 (bookworm) with full source code, patches, provider frequency data (`daten/`), A/B failsafe updates, a local web app (`:8089/tv`), and a bootable USB installer (`theovdr-1.0.4-usb.img`) writable from Windows, macOS, and Linux.
 
 - **Try safely first:** Boot from USB to try TheoVDR in RAM without touching the internal hard disk. Before installing, the wizard detects existing Original ReelBox software, BM2LTS, 378, and recordings, offers a compressed disk backup to USB, and requires **double confirmation**.
 - **HD card firmware (`linux.bin` / `karte.bin`):** Not included in this repository or public releases. The USB installer searches existing ReelBox/BM2LTS/378 partitions (or the USB stick) read-only and verifies the SHA-256 checksum. If unavailable, TheoVDR runs in **network-only mode** (web player, M3U `/tv.m3u`, XMLTV `/epg.xml`, recordings).

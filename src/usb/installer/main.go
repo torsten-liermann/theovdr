@@ -12,14 +12,27 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 )
 
 var (
-	reDiagIPv4 = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-	reDiagMAC  = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b`)
+	reDiagIPv4   = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+	reDiagIPv6   = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:%[a-z0-9._-]+)?\b`)
+	reDiagMAC    = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b`)
+	reDiagSecret = regexp.MustCompile(`(?i)(password|passwort|passwd|secret|token|cookie|pin)\s*[:=]\s*\S+`)
+	reDiagEmail  = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
 )
+
+func sanitizeDiagText(in string) string {
+	s := reDiagMAC.ReplaceAllString(in, "<MAC-ENTFERNT>")
+	s = reDiagIPv4.ReplaceAllString(s, "<IPv4-ENTFERNT>")
+	s = reDiagIPv6.ReplaceAllString(s, "<IPv6-ENTFERNT>")
+	s = reDiagSecret.ReplaceAllString(s, "$1=<ENTFERNT>")
+	s = reDiagEmail.ReplaceAllString(s, "<EMAIL-ENTFERNT>")
+	return s
+}
 
 func buildDiagnosticReport(rep SystemReport) string {
 	var b strings.Builder
@@ -43,9 +56,21 @@ func buildDiagnosticReport(rep SystemReport) string {
 		fmt.Fprintf(&b, "- %s (%s): OS=%s, Partitionen=%d, Aufnahmen=%d\n",
 			d.Device, formatBytes(d.SizeBytes), d.DetectedOS, len(d.Partitions), d.RecordingCount)
 	}
-	s := reDiagMAC.ReplaceAllString(b.String(), "<MAC-ENTFERNT>")
-	s = reDiagIPv4.ReplaceAllString(s, "<IPv4-ENTFERNT>")
-	return s
+	if bootRaw, err := os.ReadFile("/run/log/boot.log"); err == nil && len(bootRaw) > 0 {
+		lines := strings.Split(strings.TrimRight(string(bootRaw), "\n"), "\n")
+		if len(lines) > 40 {
+			lines = lines[len(lines)-40:]
+		}
+		fmt.Fprintf(&b, "\n## Auszug USB-Startprotokoll (letzte %d Zeilen)\n%s\n", len(lines), strings.Join(lines, "\n"))
+	}
+	if sysRaw, err := exec.Command("logread").Output(); err == nil && len(sysRaw) > 0 {
+		lines := strings.Split(strings.TrimRight(string(sysRaw), "\n"), "\n")
+		if len(lines) > 60 {
+			lines = lines[len(lines)-60:]
+		}
+		fmt.Fprintf(&b, "\n## Auszug Systemprotokoll (logread, letzte %d Zeilen)\n%s\n", len(lines), strings.Join(lines, "\n"))
+	}
+	return sanitizeDiagText(b.String())
 }
 
 func runMenuLoop(mux *InputMux, s Screen) int {
@@ -149,6 +174,11 @@ func runInteractive(usbDir string) int {
 			warn = rep.Hardware.Notice
 		}
 
+		installOpt := "Auf interne Festplatte installieren (mit Sicherung & Doppelbestaetigung)"
+		if len(rep.InternalDisks) > 0 && rep.InternalDisks[0].DetectedOS == "installiert" {
+			installOpt = "Bestehende Installation auf " + prodVersion + " aktualisieren (Daten & Aufnahmen bleiben erhalten)"
+		}
+
 		choice := runMenuLoop(mux, Screen{
 			Title:    productNameVersion() + " – USB-Startmenue",
 			Subtitle: prodSubtitle,
@@ -162,7 +192,7 @@ func runInteractive(usbDir string) int {
 			},
 			Options: []string{
 				"Zuerst vom USB-Stick ausprobieren (Festplatte wird NICHT geaendert)",
-				"Auf interne Festplatte installieren (mit Sicherung & Doppelbestaetigung)",
+				installOpt,
 				"Hardware, Platteninhalt & Diagnosebericht anzeigen",
 				"ReelBox neu starten",
 				"ReelBox ausschalten",
@@ -270,10 +300,12 @@ func runInstallWizard(mux *InputMux, rep SystemReport, usbDir string) int {
 		}
 	}
 
-	// Determine whether 378 recordings can be preserved
+	// Determine whether existing AVGARCHIV recordings/settings can be preserved
 	preserve378 := target.Has378DualLayout
 	actionDesc := "Die Zielplatte wird NEU PARTITIONIERT – alle vorhandenen Daten/Aufnahmen auf dieser Platte werden GELOESCHT!"
-	if preserve378 {
+	if preserve378 && target.DetectedOS == "installiert" {
+		actionDesc = "Bestehende Installation wird auf " + prodVersion + " aktualisiert. Alle Aufnahmen, Sender, Timer, Einstellungen und Kopplungen bleiben ERHALTEN (bisheriger Stand bleibt als Rueckfall in vdr_b)."
+	} else if preserve378 {
 		actionDesc = "Bestehendes 378-Archiv (AVGARCHIV) und vorhandene Aufnahmen bleiben ERHALTEN; Startpartition erhaelt A/B-System."
 	}
 

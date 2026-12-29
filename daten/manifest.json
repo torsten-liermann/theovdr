@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generation": 2,
+  "generation": 3,
   "stand": "2026-12-27",
   "dateien": {
     "anbieter.json": {
@@ -16,8 +16,8 @@
       "groesse_bytes": 380
     },
     "versionen.json": {
-      "sha256": "c82eceb48c15c5833758c2cde09a6c642d1236a175573cf24a3c789fd23d01e9",
-      "groesse_bytes": 3361
+      "sha256": "b926228e8a6fdaa49d272e92a0e31eb6378ecd2ed7ef53ed582588757bddb3d0",
+      "groesse_bytes": 5088
     }
   }
 }
