@@ -290,7 +290,7 @@ EOF
     patch -d "$bdir/ehd" -p1 --batch --fuzz=0 -s <"$pf"
   done
   gcc $common_cflags -Wextra -I"$hdshm_inc" -I"$hdshm_src" \
-    "$bdir/ehd/ehd_ctl.c" "$hdshm_src/hdshmlib_pci.c" "$hdshm_src/hdchannel_safe.c" \
+    "$bdir/ehd/ehd_ctl.c" "$hdshm_src/hdshmlib_pci.c" "$hdshm_src/hdchannel_safe.c" "$hdshm_src/hdshm_edid.c" \
     $common_ldflags $(pkg-config --libs libpng) -lpthread -o "$bdir/ehd-ctl"
   strip --strip-all -o "$stage/usr/bin/ehd-ctl" "$bdir/ehd-ctl"
 

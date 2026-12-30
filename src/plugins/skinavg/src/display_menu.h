@@ -46,6 +46,7 @@ class cSkinAvgDisplayMenu : public cSkinDisplayMenu {
         int chNowPct = -1;
         bool chGroupSep = false;
         bool chEncrypted = false;
+        bool chHevc = false;
         bool chRadio = false;
         bool chLive = false;
 

@@ -45,6 +45,16 @@ fi
 PNAME="${PRODUKT_NAME_VERSION:-VDR}"
 PSUB="${PRODUKT_SUBTITLE:-}"
 
+# Sofortige Meldung nach "Probing EDD... ok" (kein 30-s-Schwarzbild auf VGA!)
+show_boot_step() {
+    printf '  [%s/5] %s\n' "$1" "$2"
+}
+printf '\033[2J\033[H'
+printf '==============================================================================\n'
+printf '  %s startet, bitte warten...\n' "$PNAME"
+printf '  Alle internen Festplatten bleiben beim Start schreibgeschützt.\n'
+printf '==============================================================================\n\n'
+
 syslogd -C512 -S
 klogd
 hostname reelbox
@@ -55,7 +65,8 @@ log_usb() {
     printf '[%s] %s\n' "$up" "$*" >>/run/log/boot.log 2>/dev/null || :
 }
 
-log_usb "$PNAME ($PSUB) USB-Start – Kernel $(uname -r)"
+log_usb "$PNAME ($PSUB) USB-Start - Kernel $(uname -r)"
+show_boot_step 1 "Treiber und Hardware-Erkennung laden..."
 [ -x /usr/bin/avg-hw-detect ] && /usr/bin/avg-hw-detect || :
 
 # Kernelmodule (SATA, IDE, USB-Stick, Tastatur, ext4, vfat, jfs, Netzwerk, Watchdog) laden
@@ -71,6 +82,7 @@ done
 log_usb "Kernelmodule geladen ($mod_ok)"
 
 # Kurz auf USB-Stick und interne Platten warten
+show_boot_step 2 "USB-Stick und Laufwerke suchen..."
 i=0
 usb_dev=""
 while [ "$i" -lt 80 ]; do
@@ -111,10 +123,11 @@ else
 fi
 
 # Frontblende & Reel-Fernbedienung starten (ttyS1 auf KT690/AVG II, ttyS2 auf 986LCD-M)
+show_boot_step 3 "Fernbedienung und Frontblende starten..."
 panel_dev=$(cat /run/panel.dev 2>/dev/null || cat /run/hw.panel_dev 2>/dev/null || echo "/dev/ttyS1")
 if [ -x /usr/bin/avgpanel ]; then
-    /usr/bin/avgpanel --device "$panel_dev" --run-dir /run/avgpanel >/run/log/avgpanel.log 2>&1 &
-    log_usb "avgpanel gestartet (Geraet=$panel_dev)"
+    /usr/bin/avgpanel --device "$panel_dev" --run-dir /run/avgpanel --no-avr-watchdog >/run/log/avgpanel.log 2>&1 &
+    log_usb "avgpanel gestartet (Geraet=$panel_dev, AVR-Waechter im USB-Betrieb aus)"
 fi
 
 # Optionaler Labor-Skript-Haken fuer automatisierte QEMU-Tests
@@ -127,10 +140,12 @@ if [ -x /etc/usb-test-hook.sh ]; then
 fi
 
 # Vorpruefung: Firmware lesend suchen, damit TV-Ausgabe ggf. schon im Assistenten aktiv wird
+show_boot_step 4 "Festplatte und HD-Karten-Firmware prüfen (nur lesend)..."
 if [ -x /usr/bin/usb-installer ]; then
     /usr/bin/usb-installer --preload-firmware --usb-dir /run/usb-ro >/run/log/usb-preload.log 2>&1 || :
 fi
 
+show_boot_step 5 "TV-Ausgabe und Startmenü vorbereiten..."
 if [ -s /fw/karte.bin ] && [ -x /usr/bin/ehd-ctl ]; then
     has_ehd=0
     for d in /sys/bus/pci/devices/*; do
@@ -140,7 +155,7 @@ if [ -s /fw/karte.bin ] && [ -x /usr/bin/ehd-ctl ]; then
         fi
     done
     if [ "$has_ehd" = "1" ]; then
-        log_usb "HD-Karte + verifizierte Firmware gefunden – starte TV-Ausgabe"
+        log_usb "HD-Karte + verifizierte Firmware gefunden - starte TV-Ausgabe"
         timeout -k 3 45 /usr/bin/ehd-ctl boot /fw/karte.bin >/run/log/ehd.log 2>&1 && printf '1\n' >/run/usb.ehd_ready || :
     fi
 fi
@@ -165,7 +180,7 @@ start_live_mode() {
 
     printf 'ram-fallback\n' >/run/storage.mode
     printf 'usb-live\n' >/run/storage.reason
-    printf 'USB-Live-Betrieb aktiv – interne Festplatte bleibt unveraendert und schreibgeschuetzt\n' >/run/storage.notice
+    printf 'USB-Live-Betrieb aktiv - interne Festplatte bleibt unverändert und schreibgeschützt\n' >/run/storage.notice
     printf '/run/vdr/cfg\n' >/run/vdr.cfg_dir
     printf '/run/vdr/video\n' >/run/vdr.video_dir
     mount -t tmpfs -o "size=128m,mode=0755" tmpfs /run/vdr/video 2>/dev/null || :
@@ -198,20 +213,33 @@ start_live_mode() {
     /usr/bin/avgphone-run >/run/log/avgphone-live.log 2>&1 &
     web_pid=$!
 
-    printf '\n====================================================================\n'
-    printf '  %s – Live-Betrieb vom USB-Stick gestartet\n' "$PNAME"
-    printf '  Alle internen Festplatten bleiben strikt unveraendert (nur lesend).\n'
+    lan_ip=""
     if [ -s /run/avg.address ]; then
-        printf '  Web-App im Heimnetz: http://%s:8089/tv\n' "$(cat /run/avg.address)"
+        lan_cidr=$(cat /run/avg.address 2>/dev/null || :)
+        lan_ip=${lan_cidr%%/*}
+    fi
+
+    printf '\033[2J\033[H'
+    printf '==============================================================================\n'
+    printf '  %s - Ausprobieren vom USB-Stick gestartet\n' "$PNAME"
+    printf '==============================================================================\n\n'
+    printf '  Alle internen Festplatten bleiben unverändert (nur lesend).\n\n'
+    if [ -n "$lan_ip" ]; then
+        printf '  Web-App im Heimnetz: http://%s:8089/tv\n' "$lan_ip"
     else
-        printf '  Web-App im Heimnetz: Port 8089 (wartet auf DHCP-Adresse)\n'
+        printf '  Web-App im Heimnetz: Port 8089 (wartet auf Netzwerk-Adresse)\n'
     fi
-    if [ ! -s /fw/karte.bin ]; then
-        printf '  Hinweis: Keine HD-Karten-Firmware gefunden -> Modus "Nur Netzwerk".\n'
+    if [ -s /fw/karte.bin ]; then
+        printf '\n  So geht es am Fernseher weiter:\n'
+        printf '  1. Am Fernseher startet die Ersteinrichtung automatisch.\n'
+        printf '  2. In Schritt 4 starten Sie die Sendersuche mit OK oder Gelb.\n'
+        printf '  3. Mit der Fernbedienung (Pfeiltasten, OK) wechseln Sie die Sender.\n'
+    else
+        printf '\n  Hinweis: Keine HD-Karten-Firmware gefunden - Modus "Nur Netzwerk".\n'
+        printf '  Die Bedienung und Senderwahl laufen über die Web-App im Browser.\n'
     fi
-    printf '  Fuer die Installation auf Festplatte: Box neu starten mit USB-Stick.\n'
-    printf '  [Enter] fuer Rueckkehr ins USB-Menue.\n'
-    printf '====================================================================\n'
+    printf '\n  Für die Installation auf Festplatte: Enter drücken für das USB-Menü.\n'
+    printf '==============================================================================\n'
     read -r _ || sleep 3600
     kill -TERM "$web_pid" "$vdr_pid" 2>/dev/null || :
     sleep 1
@@ -240,7 +268,7 @@ while :; do
             poweroff -f
             ;;
         *)
-            printf '\nAssistent beendet (Code %d). Druecken Sie Enter fuer Neustart des Menues...\n' "$rc"
+            printf '\nAssistent beendet (Code %d). Drücken Sie Enter für Neustart des Menüs...\n' "$rc"
             read -r _ || sleep 5
             ;;
     esac

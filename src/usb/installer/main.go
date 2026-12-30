@@ -34,9 +34,20 @@ func sanitizeDiagText(in string) string {
 	return s
 }
 
+func formatAufnahmen(n int) string {
+	switch n {
+	case 0:
+		return "keine Aufnahmen"
+	case 1:
+		return "1 Aufnahme"
+	default:
+		return fmt.Sprintf("%d Aufnahmen", n)
+	}
+}
+
 func buildDiagnosticReport(rep SystemReport) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Diagnosebericht %s – USB-Assistent (ohne persönliche Angaben)\n", productNameVersion())
+	fmt.Fprintf(&b, "# Diagnosebericht %s - USB-Assistent (ohne persönliche Angaben)\n", productNameVersion())
 	fmt.Fprintf(&b, "# Hinweis: Keine IP-/MAC-Adressen, keine Seriennummern, keine Aufnahmenamen.\n\n")
 	fmt.Fprintf(&b, "Software:        %s (%s)\n", productNameVersion(), prodSubtitle)
 	fmt.Fprintf(&b, "Repository:      %s\n", productRepoURL())
@@ -45,7 +56,7 @@ func buildDiagnosticReport(rep SystemReport) string {
 	fmt.Fprintf(&b, "CPU / RAM:       %s / %d MiB\n", rep.Hardware.CPUModel, rep.Hardware.RAMMiB)
 	fmt.Fprintf(&b, "HD-Karte PCI:    vorhanden=%v\n", rep.Hardware.HDCardPresent)
 	if rep.ActiveFirmware != nil {
-		fmt.Fprintf(&b, "HD-Firmware:     GEFUNDEN & GEPRUEFT (SHA-256 %s, %d B)\n", rep.ActiveFirmware.SHA256, rep.ActiveFirmware.SizeBytes)
+		fmt.Fprintf(&b, "HD-Firmware:     GEFUNDEN & GEPRÜFT (SHA-256 %s, %d B)\n", rep.ActiveFirmware.SHA256, rep.ActiveFirmware.SizeBytes)
 	} else {
 		fmt.Fprintf(&b, "HD-Firmware:     NICHT GEFUNDEN -> Modus 'Nur Netzwerk'\n")
 	}
@@ -53,8 +64,8 @@ func buildDiagnosticReport(rep SystemReport) string {
 	fmt.Fprintf(&b, "PCI-IDs:         %s\n\n", strings.Join(rep.Hardware.PCIIDs, ", "))
 	fmt.Fprintf(&b, "## Interne Festplatten (%d)\n", len(rep.InternalDisks))
 	for _, d := range rep.InternalDisks {
-		fmt.Fprintf(&b, "- %s (%s): OS=%s, Partitionen=%d, Aufnahmen=%d\n",
-			d.Device, formatBytes(d.SizeBytes), d.DetectedOS, len(d.Partitions), d.RecordingCount)
+		fmt.Fprintf(&b, "- %s (%s): OS=%s, Partitionen=%d, %s\n",
+			d.Device, formatBytes(d.SizeBytes), d.DetectedOS, len(d.Partitions), formatAufnahmen(d.RecordingCount))
 	}
 	if bootRaw, err := os.ReadFile("/run/log/boot.log"); err == nil && len(bootRaw) > 0 {
 		lines := strings.Split(strings.TrimRight(string(bootRaw), "\n"), "\n")
@@ -140,7 +151,7 @@ func describeDiskLines(d DiskInspection) []string {
 	}
 	if d.RecordingCount > 0 {
 		samps := strings.Join(d.RecordingSamples, ", ")
-		lines = append(lines, fmt.Sprintf("Aufnahmen:     %d gefunden (%s)", d.RecordingCount, samps))
+		lines = append(lines, fmt.Sprintf("Aufnahmen:     %s (%s)", formatAufnahmen(d.RecordingCount), samps))
 	} else {
 		lines = append(lines, "Aufnahmen:     keine erkannt")
 	}
@@ -152,6 +163,48 @@ func describeDiskLines(d DiskInspection) []string {
 	return lines
 }
 
+func buildMainMenuScreen(rep SystemReport) Screen {
+	fwText := "NICHT GEFUNDEN -> Modus 'Nur Netzwerk' (Streaming, Web-App)"
+	if rep.ActiveFirmware != nil {
+		fwText = fmt.Sprintf("GEFUNDEN & GEPRÜFT (%s)", rep.ActiveFirmware.SourceDesc)
+	}
+	diskLine := "Keine interne Festplatte erkannt."
+	if len(rep.InternalDisks) > 0 {
+		d0 := rep.InternalDisks[0]
+		diskLine = fmt.Sprintf("%s (%s): %s, %s",
+			d0.Device, formatBytes(d0.SizeBytes), d0.DetectedOSLabel, formatAufnahmen(d0.RecordingCount))
+	}
+	warn := ""
+	if !rep.Hardware.TestedReference {
+		warn = rep.Hardware.Notice
+	}
+
+	installOpt := "Auf Festplatte installieren (mit Sicherung & zwei Bestätigungen)"
+	if len(rep.InternalDisks) > 0 && rep.InternalDisks[0].DetectedOS == "installiert" {
+		installOpt = "Bestehende Installation auf " + prodVersion + " aktualisieren (Daten bleiben)"
+	}
+
+	return Screen{
+		Title:    productNameVersion() + " - USB-Startmenü",
+		Subtitle: prodSubtitle,
+		Warning:  warn,
+		Lines: []string{
+			"Hauptplatine: " + rep.Hardware.MainboardName,
+			"HD-Firmware:  " + fwText,
+			"Festplatte:   " + diskLine,
+			"",
+			"Empfehlung: Zuerst vom USB-Stick ausprobieren (Platte bleibt unverändert).",
+		},
+		Options: []string{
+			"Vom USB-Stick ausprobieren (Festplatte wird NICHT geändert)",
+			installOpt,
+			"Hardware, Platteninhalt & Diagnosebericht anzeigen",
+			"ReelBox neu starten",
+			"ReelBox ausschalten",
+		},
+	}
+}
+
 func runInteractive(usbDir string) int {
 	loadProdukt()
 	mux := newInputMux()
@@ -159,45 +212,7 @@ func runInteractive(usbDir string) int {
 
 	for {
 		rep := inspectSystem(usbDir)
-		fwText := "NICHT GEFUNDEN -> Modus 'Nur Netzwerk' (Streaming, Web-App, Aufnahmen)"
-		if rep.ActiveFirmware != nil {
-			fwText = fmt.Sprintf("GEFUNDEN & GEPRUEFT (%s)", rep.ActiveFirmware.SourceDesc)
-		}
-		diskLine := "Keine interne Festplatte erkannt."
-		if len(rep.InternalDisks) > 0 {
-			d0 := rep.InternalDisks[0]
-			diskLine = fmt.Sprintf("%s (%s): %s, %d Aufnahme(n)",
-				d0.Device, formatBytes(d0.SizeBytes), d0.DetectedOSLabel, d0.RecordingCount)
-		}
-		warn := ""
-		if !rep.Hardware.TestedReference {
-			warn = rep.Hardware.Notice
-		}
-
-		installOpt := "Auf interne Festplatte installieren (mit Sicherung & Doppelbestaetigung)"
-		if len(rep.InternalDisks) > 0 && rep.InternalDisks[0].DetectedOS == "installiert" {
-			installOpt = "Bestehende Installation auf " + prodVersion + " aktualisieren (Daten & Aufnahmen bleiben erhalten)"
-		}
-
-		choice := runMenuLoop(mux, Screen{
-			Title:    productNameVersion() + " – USB-Startmenue",
-			Subtitle: prodSubtitle,
-			Warning:  warn,
-			Lines: []string{
-				"Hauptplatine: " + rep.Hardware.MainboardName,
-				"HD-Firmware:  " + fwText,
-				"Festplatte:   " + diskLine,
-				"",
-				"Empfehlung: Zuerst vom USB-Stick ausprobieren (Platte bleibt unveraendert).",
-			},
-			Options: []string{
-				"Zuerst vom USB-Stick ausprobieren (Festplatte wird NICHT geaendert)",
-				installOpt,
-				"Hardware, Platteninhalt & Diagnosebericht anzeigen",
-				"ReelBox neu starten",
-				"ReelBox ausschalten",
-			},
-		})
+		choice := runMenuLoop(mux, buildMainMenuScreen(rep))
 
 		switch choice {
 		case 0:
@@ -209,10 +224,10 @@ func runInteractive(usbDir string) int {
 		case 2:
 			diag := buildDiagnosticReport(rep)
 			runMenuLoop(mux, Screen{
-				Title:    productNameVersion() + " – Hardware & Diagnose (ohne persoenliche Daten)",
+				Title:    productNameVersion() + " - Hardware & Diagnose (ohne persönliche Daten)",
 				Subtitle: prodSubtitle,
 				Lines:    strings.Split(strings.TrimSpace(diag), "\n"),
-				Options:  []string{"Zurueck zum Hauptmenue"},
+				Options:  []string{"Zurück zum Hauptmenü"},
 			})
 		case 3:
 			return 11
@@ -225,10 +240,10 @@ func runInteractive(usbDir string) int {
 func runInstallWizard(mux *InputMux, rep SystemReport, usbDir string) int {
 	if len(rep.InternalDisks) == 0 {
 		runMenuLoop(mux, Screen{
-			Title:   productNameVersion() + " – Installation nicht moeglich",
+			Title:   productNameVersion() + " - Installation nicht möglich",
 			Warning: "Keine interne Festplatte erkannt.",
-			Lines:   []string{"Bitte Verkabelung pruefen oder den Live-Betrieb vom USB-Stick nutzen."},
-			Options: []string{"Zurueck zum Hauptmenue"},
+			Lines:   []string{"Bitte Verkabelung prüfen oder zuerst vom USB-Stick ausprobieren."},
+			Options: []string{"Zurück zum Hauptmenü"},
 		})
 		return 0
 	}
@@ -238,13 +253,13 @@ func runInstallWizard(mux *InputMux, rep SystemReport, usbDir string) int {
 	if len(rep.InternalDisks) > 1 {
 		var opts []string
 		for _, d := range rep.InternalDisks {
-			opts = append(opts, fmt.Sprintf("%s (%s, %s, %s, %d Aufnahmen)",
-				d.Device, d.Model, formatBytes(d.SizeBytes), d.DetectedOSLabel, d.RecordingCount))
+			opts = append(opts, fmt.Sprintf("%s (%s, %s, %s)",
+				d.Device, formatBytes(d.SizeBytes), d.DetectedOSLabel, formatAufnahmen(d.RecordingCount)))
 		}
-		opts = append(opts, "Abbrechen (zurueck)")
+		opts = append(opts, "Abbrechen (zurück)")
 		sel := runMenuLoop(mux, Screen{
-			Title:   productNameVersion() + " – Schritt 1: Zielplatte waehlen",
-			Lines:   []string{"Mehrere interne Festplatten gefunden. Bitte Zielplatte waehlen:"},
+			Title:   productNameVersion() + " - Schritt 1: Zielplatte wählen",
+			Lines:   []string{"Mehrere interne Festplatten gefunden. Bitte Zielplatte wählen:"},
 			Options: opts,
 		})
 		if sel < 0 || sel >= len(rep.InternalDisks) {
@@ -257,13 +272,13 @@ func runInstallWizard(mux *InputMux, rep SystemReport, usbDir string) int {
 	backupNote := "Keine Sicherung erstellt"
 	if target.DetectedOS != "leer" {
 		bChoice := runMenuLoop(mux, Screen{
-			Title:   productNameVersion() + " – Schritt 2: Vorhandenes System sichern?",
-			Warning: "Vor einer Aenderung an der Festplatte wird eine Sicherung auf USB empfohlen.",
+			Title:   productNameVersion() + " - Schritt 2: Vorhandenes System sichern?",
+			Warning: "Vor einer Änderung an der Festplatte wird eine Sicherung auf USB empfohlen.",
 			Lines:   describeDiskLines(target),
 			Options: []string{
 				"JA: Vorhandene Platte jetzt als Abbild auf USB sichern (empfohlen)",
-				"Ohne Sicherung weiter zur Bestaetigung",
-				"Abbrechen (Platte bleibt unveraendert)",
+				"Ohne Sicherung weiter zur Bestätigung",
+				"Abbrechen (Platte bleibt unverändert)",
 			},
 		})
 		if bChoice < 0 || bChoice == 2 {
@@ -271,8 +286,8 @@ func runInstallWizard(mux *InputMux, rep SystemReport, usbDir string) int {
 		}
 		if bChoice == 0 {
 			renderScreen(Screen{
-				Title: productNameVersion() + " – Sicherung auf USB laeuft...",
-				Lines: []string{"Lese " + target.Device + " schreibgeschuetzt und komprimiere auf USB..."},
+				Title: productNameVersion() + " - Sicherung auf USB läuft...",
+				Lines: []string{"Lese " + target.Device + " schreibgeschützt und komprimiere auf USB..."},
 			})
 			bres, berr := backupDiskToUSB(target, "", func(done, total int64) {
 				pct := int64(0)
@@ -280,7 +295,7 @@ func runInstallWizard(mux *InputMux, rep SystemReport, usbDir string) int {
 					pct = (done * 100) / total
 				}
 				renderScreen(Screen{
-					Title: productNameVersion() + " – Sicherung auf USB laeuft...",
+					Title: productNameVersion() + " - Sicherung auf USB läuft...",
 					Lines: []string{
 						fmt.Sprintf("Fortschritt: %d%% (%s / %s)", pct, formatBytes(done), formatBytes(total)),
 						"Bitte USB-Stick nicht abziehen.",
@@ -289,10 +304,10 @@ func runInstallWizard(mux *InputMux, rep SystemReport, usbDir string) int {
 			})
 			if berr != nil {
 				runMenuLoop(mux, Screen{
-					Title:   productNameVersion() + " – Sicherung fehlgeschlagen",
+					Title:   productNameVersion() + " - Sicherung fehlgeschlagen",
 					Warning: berr.Error(),
-					Lines:   []string{"Die interne Festplatte wurde NICHT veraendert. Bitte groesseren zweiten USB-Stick anstecken."},
-					Options: []string{"Zurueck zum Hauptmenue"},
+					Lines:   []string{"Die interne Festplatte wurde NICHT verändert. Bitte größeren zweiten USB-Stick anstecken."},
+					Options: []string{"Zurück zum Hauptmenü"},
 				})
 				return 0
 			}
@@ -302,11 +317,11 @@ func runInstallWizard(mux *InputMux, rep SystemReport, usbDir string) int {
 
 	// Determine whether existing AVGARCHIV recordings/settings can be preserved
 	preserve378 := target.Has378DualLayout
-	actionDesc := "Die Zielplatte wird NEU PARTITIONIERT – alle vorhandenen Daten/Aufnahmen auf dieser Platte werden GELOESCHT!"
+	actionDesc := "Die Zielplatte wird NEU PARTITIONIERT - alle vorhandenen Daten und Aufnahmen auf dieser Platte werden GELÖSCHT!"
 	if preserve378 && target.DetectedOS == "installiert" {
-		actionDesc = "Bestehende Installation wird auf " + prodVersion + " aktualisiert. Alle Aufnahmen, Sender, Timer, Einstellungen und Kopplungen bleiben ERHALTEN (bisheriger Stand bleibt als Rueckfall in vdr_b)."
+		actionDesc = "Bestehende Installation wird auf " + prodVersion + " aktualisiert. Alle Aufnahmen, Sender, Timer, Einstellungen und Kopplungen bleiben ERHALTEN (bisheriger Stand bleibt als Rückfall erhalten)."
 	} else if preserve378 {
-		actionDesc = "Bestehendes 378-Archiv (AVGARCHIV) und vorhandene Aufnahmen bleiben ERHALTEN; Startpartition erhaelt A/B-System."
+		actionDesc = "Bestehendes Archiv (AVGARCHIV) und vorhandene Aufnahmen bleiben ERHALTEN; Startpartition erhält das neue System mit Rückfall."
 	}
 
 	// Step 3: Confirmation #1
@@ -316,12 +331,12 @@ func runInstallWizard(mux *InputMux, rep SystemReport, usbDir string) int {
 		actionDesc,
 	)
 	c1 := runMenuLoop(mux, Screen{
-		Title:   productNameVersion() + " – Bestaetigung 1 von 2",
-		Warning: "Bitte pruefen Sie Platte, erkanntes System und Aufnahmen genau!",
+		Title:   productNameVersion() + " - Bestätigung 1 von 2",
+		Warning: "Bitte prüfen Sie Platte, erkanntes System und Aufnahmen genau!",
 		Lines:   lines1,
 		Options: []string{
-			"Abbrechen (Platte NICHT aendern)",
-			"Weiter zu Bestaetigung 2 von 2 (" + target.Device + ")",
+			"Abbrechen (Platte NICHT ändern)",
+			"Weiter zu Bestätigung 2 von 2 (" + target.Device + ")",
 		},
 	})
 	if c1 != 1 {
@@ -330,18 +345,18 @@ func runInstallWizard(mux *InputMux, rep SystemReport, usbDir string) int {
 
 	// Step 4: Confirmation #2 (final irreversible gate)
 	c2 := runMenuLoop(mux, Screen{
-		Title:   productNameVersion() + " – Bestaetigung 2 von 2 (ENDGUELTIG)",
+		Title:   productNameVersion() + " - Bestätigung 2 von 2 (ENDGÜLTIG)",
 		Warning: actionDesc,
 		Lines: []string{
-			fmt.Sprintf("Zielgeraet:    %s (%s, %s)", target.Device, target.Model, formatBytes(target.SizeBytes)),
-			fmt.Sprintf("Bisher darauf: %s (%d Aufnahmen)", target.DetectedOSLabel, target.RecordingCount),
+			fmt.Sprintf("Zielgerät:     %s (%s, %s)", target.Device, target.Model, formatBytes(target.SizeBytes)),
+			fmt.Sprintf("Bisher darauf: %s (%s)", target.DetectedOSLabel, formatAufnahmen(target.RecordingCount)),
 			"Sicherung:     " + backupNote,
 			"",
-			"Erst nach dieser zweiten Bestaetigung wird auf die interne Platte geschrieben.",
+			"Erst nach dieser zweiten Bestätigung wird auf die interne Platte geschrieben.",
 		},
 		Options: []string{
-			"Abbrechen (Platte NICHT aendern)",
-			"JETZT ENDGUELTIG INSTALLIEREN auf " + target.Device,
+			"Abbrechen (Platte NICHT ändern)",
+			"JETZT ENDGÜLTIG INSTALLIEREN auf " + target.Device,
 		},
 	})
 	if c2 != 1 {
@@ -359,30 +374,30 @@ func runInstallWizard(mux *InputMux, rep SystemReport, usbDir string) int {
 		LogFn: func(msg string) {
 			logLines = append(logLines, msg)
 			renderScreen(Screen{
-				Title: productNameVersion() + " – Installation laeuft...",
+				Title: productNameVersion() + " - Installation läuft...",
 				Lines: logLines,
 			})
 		},
 	})
 	if err != nil {
 		runMenuLoop(mux, Screen{
-			Title:   productNameVersion() + " – Installation fehlgeschlagen",
+			Title:   productNameVersion() + " - Installation fehlgeschlagen",
 			Warning: err.Error(),
 			Lines:   logLines,
-			Options: []string{"Zurueck zum Hauptmenue"},
+			Options: []string{"Zurück zum Hauptmenü"},
 		})
 		return 0
 	}
 
-	modeLine := "TV-Ausgabe + Web-App (HD-Karten-Firmware lokal uebernommen und geprueft)"
+	modeLine := "TV-Ausgabe + Web-App (HD-Karten-Firmware lokal übernommen und geprüft)"
 	if res.NetworkOnly {
-		modeLine = "Modus 'Nur Netzwerk' (keine HD-Karten-Firmware gefunden – Web-App & Streaming aktiv)"
+		modeLine = "Modus 'Nur Netzwerk' (keine HD-Karten-Firmware gefunden - Web-App & Streaming)"
 	}
 	endChoice := runMenuLoop(mux, Screen{
-		Title: productNameVersion() + " – Installation erfolgreich!",
+		Title: productNameVersion() + " - Installation erfolgreich!",
 		Lines: []string{
 			fmt.Sprintf("Zielplatte:  %s (Modus: %s)", res.DiskDevice, res.Mode),
-			fmt.Sprintf("Startplatz:  vdr_a + vdr_b (A/B-Rueckfall aktiv)"),
+			"Startplätze: vdr_a und vdr_b (automatischer Rückfall aktiv)",
 			"Betriebsart: " + modeLine,
 			"",
 			"Bitte jetzt den USB-Stick abziehen und die ReelBox neu starten.",

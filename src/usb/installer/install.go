@@ -206,10 +206,10 @@ func performInstall(opts InstallOptions) (InstallResult, error) {
 
 	// Hard guard: NEVER write without explicit double confirmation!
 	if !opts.Confirm1 || !opts.Confirm2 {
-		return res, fmt.Errorf("Installation verweigert: doppelte Bestaetigung erforderlich")
+		return res, fmt.Errorf("Installation verweigert: zwei Bestätigungen erforderlich")
 	}
 	if opts.TargetDisk.Device == "" || opts.TargetDisk.IsUSB || opts.TargetDisk.Removable {
-		return res, fmt.Errorf("ungueltige Zielplatte (%s) – nur interne Festplatten erlaubt", opts.TargetDisk.Device)
+		return res, fmt.Errorf("ungültige Zielplatte (%s) - nur interne Festplatten erlaubt", opts.TargetDisk.Device)
 	}
 	if opts.TargetDisk.SizeBytes < 256*1024*1024 {
 		return res, fmt.Errorf("Zielplatte zu klein (%s, mindestens 256 MiB erforderlich)", formatBytes(opts.TargetDisk.SizeBytes))
@@ -221,20 +221,20 @@ func performInstall(opts InstallOptions) (InstallResult, error) {
 		return res, fmt.Errorf("USB-Nutzdaten fehlen in %s (LINUX / SYSTEM.ZST)", opts.USBDir)
 	}
 
-	logStep("Pruefe Pruefsummen der USB-Installationsdateien...")
+	logStep("Prüfe Prüfsummen der USB-Installationsdateien...")
 	linuxSHA, _, err := sha256File(linuxSrc)
 	if err != nil {
 		return res, err
 	}
 	if want := readFirstField(filepath.Join(opts.USBDir, "LINUX.SHA")); want != "" && want != linuxSHA {
-		return res, fmt.Errorf("LINUX auf USB-Stick beschaedigt (SHA-256 stimmt nicht)")
+		return res, fmt.Errorf("LINUX auf USB-Stick beschädigt (SHA-256 stimmt nicht)")
 	}
 	sysSHA, _, err := sha256File(sysSrc)
 	if err != nil {
 		return res, err
 	}
 	if want := readFirstField(filepath.Join(opts.USBDir, "SYSTEM.SHA")); want != "" && want != sysSHA {
-		return res, fmt.Errorf("SYSTEM.ZST auf USB-Stick beschaedigt (SHA-256 stimmt nicht)")
+		return res, fmt.Errorf("SYSTEM.ZST auf USB-Stick beschädigt (SHA-256 stimmt nicht)")
 	}
 
 	// Verify firmware in RAM before touching disk
@@ -298,7 +298,7 @@ func performInstall(opts InstallOptions) (InstallResult, error) {
 		}
 	} else if upgrade378 {
 		res.Mode = "upgrade-378"
-		logStep("Uebernehme bestehendes 378-Partitionslayout (Aufnahmen auf AVGARCHIV bleiben erhalten)...")
+		logStep("Übernehme bestehende Partitionen (Aufnahmen auf AVGARCHIV bleiben erhalten)...")
 		_ = runCmd("blockdev", "--setrw", p1)
 		_ = runCmd("blockdev", "--setrw", p2)
 		if err := writeSyslinuxMBR(disk); err != nil {
@@ -402,31 +402,31 @@ func performInstall(opts InstallOptions) (InstallResult, error) {
 		}
 	}
 
-	logStep("Schreibe Kernel LINUX und pruefe SHA-256...")
+	logStep("Schreibe Kernel LINUX und prüfe SHA-256...")
 	if err := copyVerified(linuxSrc, filepath.Join(mnt1, "LINUX"), linuxSHA); err != nil {
 		return res, err
 	}
 
 	if upgradeInstalled && fileExistsNonEmpty(filepath.Join(mnt1, "VDR_A.ZST")) {
-		// Vorherigen Stand als A/B-Rueckfall in VDR_B.ZST bewahren und neue Version in VDR_A.ZST schreiben.
+		// Vorherigen Stand als Rueckfall in VDR_B.ZST bewahren und neue Version in VDR_A.ZST schreiben.
 		prevPath := filepath.Join(mnt1, "VDR_A.ZST")
 		if fileExistsNonEmpty(filepath.Join(mnt1, "BOOT", "SLOT_B.CFG")) && fileExistsNonEmpty(filepath.Join(mnt1, "VDR_B.ZST")) {
 			prevPath = filepath.Join(mnt1, "VDR_B.ZST")
 		}
 		if prevPath != filepath.Join(mnt1, "VDR_B.ZST") {
 			if prevSHA, _, serr := sha256File(prevPath); serr == nil {
-				logStep("Sichere vorheriges Systemabbild als Rueckfall in VDR_B.ZST...")
+				logStep("Sichere vorheriges Systemabbild als Rückfall in VDR_B.ZST...")
 				if cerr := copyVerified(prevPath, filepath.Join(mnt1, "VDR_B.ZST"), prevSHA); cerr != nil {
 					return res, cerr
 				}
 			}
 		}
-		logStep("Schreibe neues Systemabbild nach VDR_A.ZST und pruefe SHA-256...")
+		logStep("Schreibe neues Systemabbild nach VDR_A.ZST und prüfe SHA-256...")
 		if err := copyVerified(sysSrc, filepath.Join(mnt1, "VDR_A.ZST"), sysSHA); err != nil {
 			return res, err
 		}
 	} else {
-		logStep("Schreibe A/B-Systemabbilder VDR_A.ZST & VDR_B.ZST und pruefe SHA-256...")
+		logStep("Schreibe Systemabbilder VDR_A.ZST & VDR_B.ZST und prüfe SHA-256...")
 		if err := copyVerified(sysSrc, filepath.Join(mnt1, "VDR_A.ZST"), sysSHA); err != nil {
 			return res, err
 		}
@@ -441,13 +441,13 @@ func performInstall(opts InstallOptions) (InstallResult, error) {
 	}
 
 	if len(fwBytes) > 0 {
-		logStep("Sichere gepruefte HD-Karten-Firmware auf Startpartition (/BOOT/KARTE.BIN)...")
+		logStep("Sichere geprüfte HD-Karten-Firmware auf Startpartition (/BOOT/KARTE.BIN)...")
 		if err := writeFileAtomic(filepath.Join(mnt1, "BOOT", "KARTE.BIN"), fwBytes, 0o644); err != nil {
 			return res, err
 		}
 		got, _, err := sha256File(filepath.Join(mnt1, "BOOT", "KARTE.BIN"))
 		if err != nil || got != fwSHA {
-			return res, fmt.Errorf("Pruefsummenfehler bei /BOOT/KARTE.BIN")
+			return res, fmt.Errorf("Prüfsummenfehler bei /BOOT/KARTE.BIN")
 		}
 	}
 
@@ -485,7 +485,7 @@ func performInstall(opts InstallOptions) (InstallResult, error) {
 	_ = exec.Command("sync").Run()
 
 	if _, err := os.Stat("/usr/bin/avg-bootctl"); err == nil {
-		logStep("Pruefe Startkonfiguration mit avg-bootctl...")
+		logStep("Prüfe Startkonfiguration mit avg-bootctl...")
 		if err := runCmd("/usr/bin/avg-bootctl", "verify-cfg", mnt1); err != nil {
 			return res, err
 		}
@@ -580,7 +580,7 @@ func performInstall(opts InstallOptions) (InstallResult, error) {
 			}
 			got, _, err := sha256File(filepath.Join(vdrDir, "fw", "karte.bin"))
 			if err != nil || got != fwSHA {
-				return res, fmt.Errorf("Pruefsummenfehler bei /aufnahme/vdr/fw/karte.bin")
+				return res, fmt.Errorf("Prüfsummenfehler bei /aufnahme/vdr/fw/karte.bin")
 			}
 			res.FirmwareSaved = true
 			res.NetworkOnly = false
@@ -595,6 +595,6 @@ func performInstall(opts InstallOptions) (InstallResult, error) {
 	}
 
 	_ = exec.Command("sync").Run()
-	logStep("Installation vollstaendig abgeschlossen und geprueft.")
+	logStep("Installation vollständig abgeschlossen und geprüft.")
 	return res, nil
 }

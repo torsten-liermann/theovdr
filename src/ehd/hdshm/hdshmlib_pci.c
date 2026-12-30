@@ -379,7 +379,10 @@ static int open_lock_file(void)
         if (fd >= 0)
             return fd;
     }
-    int fd = open("/run/probe/run/hdshm.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    int fd = open("/run/vdr/hdshm.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd >= 0)
+        return fd;
+    fd = open("/run/probe/run/hdshm.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (fd >= 0)
         return fd;
     return open("/tmp/hdshm.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
@@ -942,6 +945,8 @@ int hd_flush(void)
 
 static void *map_fb_internal(size_t *map_len_out, int prot)
 {
+    if (hdshm_bar1_use_lock(1) != 0)
+        return NULL;
     int fd = -1;
     int owned = 0;
     size_t bar_sz = 0;
@@ -955,19 +960,24 @@ static void *map_fb_internal(size_t *map_len_out, int prot)
     }
     if (fd < 0) {
         fd = hdshm_pci_open_bar1(NULL, 0, &bar_sz, NULL);
-        if (fd < 0)
+        if (fd < 0) {
+            (void)hdshm_bar1_use_lock(0);
             return NULL;
+        }
         owned = 1;
     }
     if (EHD_BAR1_FB_OFF + EHD_FB_MAP_LEN > bar_sz) {
         if (owned) close(fd);
+        (void)hdshm_bar1_use_lock(0);
         return NULL;
     }
     void *p = mmap(NULL, EHD_FB_MAP_LEN, prot, MAP_SHARED, fd, (off_t)EHD_BAR1_FB_OFF);
     if (owned)
         close(fd);
-    if (p == MAP_FAILED)
+    if (p == MAP_FAILED) {
+        (void)hdshm_bar1_use_lock(0);
         return NULL;
+    }
     if (map_len_out)
         *map_len_out = EHD_FB_MAP_LEN;
     return p;
@@ -985,43 +995,90 @@ void *hdshm_map_fb_ro(size_t *map_len_out)
 
 void hdshm_unmap_fb(void *ptr, size_t map_len)
 {
-    if (ptr && map_len > 0)
+    if (ptr && map_len > 0) {
         munmap(ptr, map_len);
+        (void)hdshm_bar1_use_lock(0);
+    }
 }
 
 static int g_bar1_use_fd = -1;
+static int g_bar1_use_refs = 0;
+
+static int resolve_lock_path(const char *env_override, const char *suffix,
+                             const char *fallback_probe, const char *fallback_tmp,
+                             char *out, size_t out_sz)
+{
+    const char *env = env_override ? getenv(env_override) : NULL;
+    if (env && env[0]) {
+        snprintf(out, out_sz, "%s", env);
+        return 0;
+    }
+    const char *base = getenv("HDSHM_LOCK_FILE");
+    if (base && base[0]) {
+        size_t blen = strlen(base);
+        size_t slen = strlen(suffix);
+        if (blen + slen + 1 <= out_sz) {
+            memcpy(out, base, blen);
+            memcpy(out + blen, suffix, slen + 1);
+            return 0;
+        }
+    }
+    snprintf(out, out_sz, "/run/vdr/hdshm.lock%s", suffix);
+    int fd = open(out, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+        close(fd);
+        return 0;
+    }
+    snprintf(out, out_sz, "%s", fallback_probe);
+    fd = open(out, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+        close(fd);
+        return 0;
+    }
+    snprintf(out, out_sz, "%s", fallback_tmp);
+    return 0;
+}
+
+static int open_suffixed_lock_file(const char *env_override, const char *suffix,
+                                   const char *fallback_probe, const char *fallback_tmp,
+                                   char *path_out, size_t path_out_sz)
+{
+    char pathbuf[512];
+    resolve_lock_path(env_override, suffix, fallback_probe, fallback_tmp, pathbuf, sizeof(pathbuf));
+    int fd = open(pathbuf, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd >= 0 && path_out && path_out_sz > 0)
+        snprintf(path_out, path_out_sz, "%s", pathbuf);
+    return fd;
+}
 
 static int open_bar1_lock_file(void)
 {
-    char pathbuf[512];
-    const char *env = getenv("EHD_BAR1_LOCK_FILE");
-    if (env && env[0]) {
-        int fd = open(env, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-        if (fd >= 0)
-            return fd;
+    return open_suffixed_lock_file("EHD_BAR1_LOCK_FILE", ".bar1",
+                                   "/run/probe/run/ehd-bar1.lock",
+                                   "/tmp/ehd-bar1.lock", NULL, 0);
+}
+
+int hdshm_bar1_use_refcount(void)
+{
+    int refs = 0;
+    if (lock_timed(&g_bar1LockMutex, 200) == 0) {
+        refs = g_bar1_use_refs;
+        pthread_mutex_unlock(&g_bar1LockMutex);
     }
-    const char *base = getenv("HDSHM_LOCK_FILE");
-    if (base && base[0] && strlen(base) + 6 < sizeof(pathbuf)) {
-        snprintf(pathbuf, sizeof(pathbuf), "%s.bar1", base);
-        int fd = open(pathbuf, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-        if (fd >= 0)
-            return fd;
-    }
-    int fd = open("/run/probe/run/ehd-bar1.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (fd >= 0)
-        return fd;
-    return open("/tmp/ehd-bar1.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    return refs;
 }
 
 int hdshm_bar1_use_lock(int acquire)
 {
-    /* Dedicated timed mutex (never shares g_mutex with PCI/SHM calls, review5.md #2). */
+    /* Dedicated timed mutex (never shares g_mutex with PCI/SHM calls, review5.md #2).
+     * Reference-counted so nested callers (EDID, FB mapping) never drop the outer lock. */
     if (lock_timed(&g_bar1LockMutex, 200) != 0) {
         errno = ETIMEDOUT;
         return -1;
     }
     if (acquire) {
-        if (g_bar1_use_fd >= 0) {
+        if (g_bar1_use_fd >= 0 && g_bar1_use_refs > 0) {
+            g_bar1_use_refs++;
             pthread_mutex_unlock(&g_bar1LockMutex);
             return 0;
         }
@@ -1038,10 +1095,13 @@ int hdshm_bar1_use_lock(int acquire)
             return -1;
         }
         g_bar1_use_fd = fd;
+        g_bar1_use_refs = 1;
         pthread_mutex_unlock(&g_bar1LockMutex);
         return 0;
     } else {
-        if (g_bar1_use_fd >= 0) {
+        if (g_bar1_use_refs > 0)
+            g_bar1_use_refs--;
+        if (g_bar1_use_refs == 0 && g_bar1_use_fd >= 0) {
             (void)flock(g_bar1_use_fd, LOCK_UN);
             close(g_bar1_use_fd);
             g_bar1_use_fd = -1;
@@ -1086,6 +1146,11 @@ int hdshm_bar1_reset_lock_acquire(int *fd_out)
 {
     if (fd_out)
         *fd_out = -1;
+    /* Refuse reset if the calling process itself still holds BAR1 refs or SHM mappings. */
+    if (hdshm_bar1_use_refcount() > 0 || g_root != NULL) {
+        errno = EBUSY;
+        return -1;
+    }
     int fd = open_bar1_lock_file();
     if (fd < 0)
         return -1;
@@ -1103,6 +1168,145 @@ int hdshm_bar1_reset_lock_acquire(int *fd_out)
 }
 
 void hdshm_bar1_reset_lock_release(int fd)
+{
+    if (fd >= 0) {
+        (void)flock(fd, LOCK_UN);
+        close(fd);
+    }
+}
+
+int hdshm_card_owner_acquire(int *fd_out)
+{
+    if (fd_out)
+        *fd_out = -1;
+    int fd = open_suffixed_lock_file("EHD_OWNER_LOCK_FILE", ".owner",
+                                     "/run/probe/run/ehd-owner.lock",
+                                     "/tmp/ehd-owner.lock", NULL, 0);
+    if (fd < 0)
+        return -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        int saved = errno;
+        close(fd);
+        errno = saved;
+        return -1;
+    }
+    if (ftruncate(fd, 0) == 0) {
+        char buf[64];
+        int n = snprintf(buf, sizeof(buf), "%ld\n", (long)getpid());
+        if (n > 0) {
+            ssize_t w = write(fd, buf, (size_t)n);
+            (void)w;
+        }
+    }
+    if (fd_out)
+        *fd_out = fd;
+    else
+        close(fd);
+    return 0;
+}
+
+void hdshm_card_owner_release(int fd)
+{
+    if (fd >= 0) {
+        (void)flock(fd, LOCK_UN);
+        close(fd);
+    }
+}
+
+int hdshm_card_owner_verify_handoff(int *fd_out)
+{
+    if (fd_out)
+        *fd_out = -1;
+    const char *env = getenv("EHD_OWNER_FD");
+    if (!env || !env[0])
+        return 0;
+    char *end = NULL;
+    long v = strtol(env, &end, 10);
+    if (!end || *end != '\0' || v < 3 || v > 1024)
+        return 0;
+    int hfd = (int)v;
+
+    char lock_path[512];
+    resolve_lock_path("EHD_OWNER_LOCK_FILE", ".owner",
+                      "/run/probe/run/ehd-owner.lock",
+                      "/tmp/ehd-owner.lock", lock_path, sizeof(lock_path));
+    struct stat st_fd, st_path;
+    if (fstat(hfd, &st_fd) != 0 || stat(lock_path, &st_path) != 0)
+        return 0;
+    if (st_fd.st_dev != st_path.st_dev || st_fd.st_ino != st_path.st_ino)
+        return 0;
+
+    /* Must succeed on the inherited OFD (already holds LOCK_EX) and fail on a fresh OFD. */
+    if (flock(hfd, LOCK_EX | LOCK_NB) != 0)
+        return 0;
+    int probe = open(lock_path, O_RDONLY | O_CLOEXEC);
+    if (probe < 0)
+        return 0;
+    int probe_rc = flock(probe, LOCK_EX | LOCK_NB);
+    if (probe_rc == 0) {
+        (void)flock(probe, LOCK_UN);
+        close(probe);
+        return 0;
+    }
+    close(probe);
+    if (fd_out)
+        *fd_out = hfd;
+    return 1;
+}
+
+int hdshm_vdr_is_running(void)
+{
+    const char *vdr_lock = getenv("VDR_LOCK_FILE");
+    if (!vdr_lock || !vdr_lock[0])
+        vdr_lock = "/run/vdr/vdr.lock";
+    int fd = open(vdr_lock, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    int rc = flock(fd, LOCK_EX | LOCK_NB);
+    if (rc == 0) {
+        (void)flock(fd, LOCK_UN);
+        close(fd);
+        return 0;
+    }
+    int busy = (errno == EWOULDBLOCK || errno == EAGAIN);
+    close(fd);
+    return busy ? 1 : 0;
+}
+
+int hdshm_i2c_lock_acquire(int *fd_out, int timeout_ms)
+{
+    if (fd_out)
+        *fd_out = -1;
+    int fd = open_suffixed_lock_file("EHD_I2C_LOCK_FILE", ".i2c",
+                                     "/run/probe/run/ehd-i2c.lock",
+                                     "/tmp/ehd-i2c.lock", NULL, 0);
+    if (fd < 0)
+        return -1;
+    int64_t deadline = hdshm_mono_ms() + (timeout_ms > 0 ? timeout_ms : 0);
+    for (;;) {
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+            if (fd_out)
+                *fd_out = fd;
+            else
+                close(fd);
+            return 0;
+        }
+        if (errno != EWOULDBLOCK && errno != EAGAIN) {
+            int saved = errno;
+            close(fd);
+            errno = saved;
+            return -1;
+        }
+        if (hdshm_mono_ms() >= deadline) {
+            close(fd);
+            errno = ETIMEDOUT;
+            return -1;
+        }
+        usleep(10000);
+    }
+}
+
+void hdshm_i2c_lock_release(int fd)
 {
     if (fd >= 0) {
         (void)flock(fd, LOCK_UN);

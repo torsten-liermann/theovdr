@@ -1,8 +1,8 @@
 # Installation ohne Netzstart (USB-Stick)
 
-Diese Schritt-für-Schritt-Anleitung erklärt, wie Sie **TheoVDR 1.0.4** ohne PXE-Server und ohne Netzwerkstart auf einer **ReelBox Avantgarde II** von einem USB-Stick ausprobieren und sicher auf die interne Festplatte installieren.
+Diese Schritt-für-Schritt-Anleitung erklärt, wie Sie **TheoVDR 1.0.6** ohne PXE-Server und ohne Netzwerkstart auf einer **ReelBox Avantgarde II** von einem USB-Stick ausprobieren und sicher auf die interne Festplatte installieren.
 
-> **Hinweis zu den Bildschirmfotos:** Alle Bilder in dieser Anleitung sind unveränderte VGA-Aufnahmen aus echten QEMU-BIOS-Prüfläufen mit `theovdr-1.0.4-usb.img` und einer nachgestellten Original-ReelBox-Platte. Deshalb meldet die Hardware-Prüfung auf den Bildern ehrlich *„Unbekannte Hauptplatine; keine HD-Karte“*; auf einer echten ReelBox Avantgarde II mit KT690/mITX und eHD-Karte werden Hauptplatine und HD-Karte automatisch erkannt.
+> **Hinweis zu den Bildschirmfotos:** Alle Bilder in dieser Anleitung sind unveränderte VGA-Aufnahmen aus echten QEMU-BIOS-Prüfläufen mit `theovdr-1.0.6-usb.img` und einer nachgestellten Original-ReelBox-Platte. Deshalb meldet die Hardware-Prüfung auf den Bildern ehrlich *„Unbekannte Hauptplatine; keine HD-Karte“*; auf einer echten ReelBox Avantgarde II mit KT690/mITX und eHD-Karte werden Hauptplatine und HD-Karte automatisch erkannt.
 
 > **Prüfstand am Gerät (29.12.2026):** Auf einer ReelBox Avantgarde II mit KT690/mITX liefen mit Version 1.0.3 der Start vom USB-Stick über F11, die Erkennung von Hardware, Firmware und vorhandener Installation, Sendersuche, Bild, Ton, Fernbedienung und Weboberfläche. Die Installation wurde dort bis zur ersten Sicherheitsabfrage geprüft und abgebrochen. Sicherung und Installation auf die Festplatte sind bisher nur in QEMU geprüft.
 
@@ -11,7 +11,7 @@ Diese Schritt-für-Schritt-Anleitung erklärt, wie Sie **TheoVDR 1.0.4** ohne PX
 ## 1. Voraussetzungen & Größenangaben
 
 - **Gerät:** ReelBox Avantgarde II (am Gerät geprüft: **Kontron KT690/mITX**; ältere **Kontron 986LCD-M/mITX** aus Quellen belegt, siehe [`HARDWARE.md`](HARDWARE.md)).
-- **Abbild:** `theovdr-1.0.4-usb.img` aus dem Release (samt `SHA256SUMS`).
+- **Abbild:** `theovdr-1.0.6-usb.img` aus dem Release (samt `SHA256SUMS`).
   - **Größe des USB-Abbilds:** **129,00 MiB** (`135.266.304 Byte` – 1 MiB MBR/Ausrichtung + 128 MiB FAT32-Partition `VDR_USB`).
   - **Mindestgröße des USB-Sticks:** **mindestens 256 MB** (empfohlen: ein gängiger USB-2.0-/USB-3.0-Stick ab **1 GB**).
 - **Optional für die Plattensicherung:** Ein zweiter USB-Stick oder eine USB-Festplatte (FAT32 oder ext4) mit genügend freiem Platz für das komprimierte Abbild Ihrer bisherigen Festplatte (große Sicherungen werden auf FAT32 automatisch in 1,9-GiB-Teile gesplittet).
@@ -21,7 +21,7 @@ Diese Schritt-für-Schritt-Anleitung erklärt, wie Sie **TheoVDR 1.0.4** ohne PX
 
 ## 2. Prüfsumme prüfen und USB-Stick schreiben
 
-Prüfen Sie vor dem Schreiben die SHA-256-Prüfsumme von `theovdr-1.0.4-usb.img` gegen `SHA256SUMS`:
+Prüfen Sie vor dem Schreiben die SHA-256-Prüfsumme von `theovdr-1.0.6-usb.img` gegen `SHA256SUMS`:
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
@@ -31,21 +31,21 @@ sha256sum -c --ignore-missing SHA256SUMS
 
 ### Windows
 1. **Rufus** (<https://rufus.ie/>) oder **balenaEtcher** (<https://etcher.balena.io/>) starten.
-2. `theovdr-1.0.4-usb.img` und den Ziel-USB-Stick auswählen und schreiben (in Rufus als **DD-Abbild**).
+2. `theovdr-1.0.6-usb.img` und den Ziel-USB-Stick auswählen und schreiben (in Rufus als **DD-Abbild**).
 
 ### macOS
 1. **balenaEtcher** nutzen – oder im Terminal:
    ```bash
    diskutil list
    diskutil unmountDisk /dev/diskN
-   sudo dd if=theovdr-1.0.4-usb.img of=/dev/rdiskN bs=4m status=progress
+   sudo dd if=theovdr-1.0.6-usb.img of=/dev/rdiskN bs=4m status=progress
    diskutil eject /dev/diskN
    ```
 
 ### Linux
 ```bash
 lsblk -d -o NAME,SIZE,MODEL,TRAN
-sudo dd if=theovdr-1.0.4-usb.img of=/dev/sdX bs=4M conv=fsync status=progress
+sudo dd if=theovdr-1.0.6-usb.img of=/dev/sdX bs=4M conv=fsync status=progress
 sync
 ```
 

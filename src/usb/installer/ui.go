@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -216,40 +217,151 @@ func (m *InputMux) readLIRC(sockPath string) {
 	}
 }
 
-// renderScreen draws the screen to VGA/serial console AND (if eHD is ready) to the 720x576 TV OSD!
-func renderScreen(s Screen) {
+const consoleMaxCols = 78
+
+// sanitizeConsoleText ensures only VGA-safe Latin-1/ASCII characters appear (no box glyphs!).
+func sanitizeConsoleText(s string) string {
+	r := strings.NewReplacer(
+		"–", "-",
+		"—", "-",
+		"·", "-",
+		"„", "\"",
+		"“", "\"",
+		"”", "\"",
+		"‚", "'",
+		"‘", "'",
+		"…", "...",
+	)
+	return r.Replace(s)
+}
+
+func padRunesRight(s string, width int) string {
+	s = sanitizeConsoleText(s)
+	n := utf8.RuneCountInString(s)
+	if n >= width {
+		runes := []rune(s)
+		return string(runes[:width])
+	}
+	return s + strings.Repeat(" ", width-n)
+}
+
+func wrapConsoleLine(prefix, text string, maxWidth int) []string {
+	text = sanitizeConsoleText(text)
+	prefix = sanitizeConsoleText(prefix)
+	pLen := utf8.RuneCountInString(prefix)
+	avail := maxWidth - pLen
+	if avail < 8 {
+		avail = 8
+	}
+	if strings.TrimSpace(text) == "" {
+		return []string{strings.TrimRight(prefix, " ")}
+	}
+	indent := strings.Repeat(" ", pLen)
+	words := strings.Fields(text)
+	var out []string
+	cur := ""
+	curPrefix := prefix
+	for _, w := range words {
+		wRunes := []rune(w)
+		if cur == "" {
+			if len(wRunes) <= avail {
+				cur = w
+			} else {
+				for len(wRunes) > avail {
+					out = append(out, curPrefix+string(wRunes[:avail]))
+					wRunes = wRunes[avail:]
+					curPrefix = indent
+				}
+				cur = string(wRunes)
+			}
+			continue
+		}
+		if utf8.RuneCountInString(cur)+1+len(wRunes) <= avail {
+			cur += " " + w
+		} else {
+			out = append(out, curPrefix+cur)
+			curPrefix = indent
+			if len(wRunes) <= avail {
+				cur = w
+			} else {
+				for len(wRunes) > avail {
+					out = append(out, curPrefix+string(wRunes[:avail]))
+					wRunes = wRunes[avail:]
+				}
+				cur = string(wRunes)
+			}
+		}
+	}
+	if cur != "" {
+		out = append(out, curPrefix+cur)
+	}
+	return out
+}
+
+// formatConsoleScreen renders a VGA-safe ANSI screen where EVERY visible line is <= 78 columns.
+func formatConsoleScreen(s Screen) string {
 	var b strings.Builder
 	b.WriteString("\x1b[2J\x1b[H")
 	b.WriteString("\x1b[1;37;44m")
-	fmt.Fprintf(&b, " %-76s \x1b[0m\n", s.Title)
+	b.WriteString(" " + padRunesRight(s.Title, consoleMaxCols-2) + " \x1b[0m\n")
 	if s.Subtitle != "" {
-		fmt.Fprintf(&b, "\x1b[36m %s\x1b[0m\n", s.Subtitle)
+		for _, wl := range wrapConsoleLine(" ", s.Subtitle, consoleMaxCols) {
+			fmt.Fprintf(&b, "\x1b[36m%s\x1b[0m\n", wl)
+		}
 	}
-	b.WriteString(strings.Repeat("=", 78) + "\n")
+	b.WriteString(strings.Repeat("=", consoleMaxCols) + "\n")
 
 	if s.Warning != "" {
-		fmt.Fprintf(&b, "\x1b[1;33m ! %s\x1b[0m\n\n", s.Warning)
+		for i, wl := range wrapConsoleLine(" ! ", s.Warning, consoleMaxCols) {
+			if i > 0 {
+				wl = "   " + strings.TrimLeft(wl, " ")
+			}
+			fmt.Fprintf(&b, "\x1b[1;33m%s\x1b[0m\n", wl)
+		}
+		b.WriteString("\n")
 	}
 	for _, ln := range s.Lines {
-		b.WriteString(" " + ln + "\n")
+		if strings.TrimSpace(ln) == "" {
+			b.WriteString("\n")
+			continue
+		}
+		// Preserve leading indentation (e.g. "  Partition: ...")
+		lead := len(ln) - len(strings.TrimLeft(ln, " "))
+		pref := " " + strings.Repeat(" ", lead)
+		for _, wl := range wrapConsoleLine(pref, strings.TrimLeft(ln, " "), consoleMaxCols) {
+			b.WriteString(wl + "\n")
+		}
 	}
 	if len(s.Options) > 0 {
 		b.WriteString("\n")
 		for i, opt := range s.Options {
+			optClean := sanitizeConsoleText(opt)
 			if i == s.Selected {
-				fmt.Fprintf(&b, " \x1b[0;30;42m > [%d] %-68s \x1b[0m\n", i+1, opt)
+				wrapped := wrapConsoleLine(fmt.Sprintf(" > [%d] ", i+1), optClean, consoleMaxCols-1)
+				for _, wl := range wrapped {
+					b.WriteString("\x1b[0;30;42m" + padRunesRight(wl, consoleMaxCols) + "\x1b[0m\n")
+				}
 			} else {
-				fmt.Fprintf(&b, "   [%d] %s\n", i+1, opt)
+				for _, wl := range wrapConsoleLine(fmt.Sprintf("   [%d] ", i+1), optClean, consoleMaxCols) {
+					b.WriteString(wl + "\n")
+				}
 			}
 		}
 	}
-	b.WriteString("\n" + strings.Repeat("-", 78) + "\n")
+	b.WriteString("\n" + strings.Repeat("-", consoleMaxCols) + "\n")
 	footer := s.Footer
 	if footer == "" {
-		footer = "Bedienung: Pfeiltasten/OK (Fernbedienung oder Tastatur) | Zurueck/Esc = Abbruch"
+		footer = "Bedienung: Pfeiltasten/OK (Fernbedienung oder Tastatur) | Zurück = Abbruch"
 	}
-	b.WriteString(" " + footer + "\n")
-	_, _ = os.Stdout.WriteString(b.String())
+	for _, wl := range wrapConsoleLine(" ", footer, consoleMaxCols) {
+		b.WriteString(wl + "\n")
+	}
+	return b.String()
+}
+
+// renderScreen draws the screen to VGA/serial console AND (if eHD is ready) to the 720x576 TV OSD!
+func renderScreen(s Screen) {
+	_, _ = os.Stdout.WriteString(formatConsoleScreen(s))
 
 	// Also render to TV OSD via ehd-osd-blit if eHD is booted
 	if fileExistsNonEmpty("/run/usb.ehd_ready") && fileExistsNonEmpty("/usr/bin/ehd-osd-blit") {

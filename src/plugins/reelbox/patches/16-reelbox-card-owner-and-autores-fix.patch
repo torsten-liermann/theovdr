@@ -1,0 +1,739 @@
+# Ein Besitzer der Karte (Owner-Lock, g_cardOpMutex, BLANK 1|0) & Auto-Aufloesung (hdplayer-Sync, pmStill, Wiedergabestart)
+diff -ruN a/HdCommChannel.c b/HdCommChannel.c
+--- a/HdCommChannel.c	2026-12-29 22:18:16.581739803 +0100
++++ b/HdCommChannel.c	2026-12-29 22:18:16.613739762 +0100
+@@ -23,6 +23,7 @@
+ #include <sys/types.h>
+ #include <sys/wait.h>
+ #include <time.h>
++#include <fcntl.h>
+ #include <unistd.h>
+ 
+ namespace Reel
+@@ -37,7 +38,10 @@
+         int aspect_w = 0, aspect_h = 0, last_aspect_w = 0, last_aspect_h = 0;
+ 
+         static pthread_rwlock_t g_shmRwLock = PTHREAD_RWLOCK_INITIALIZER;
++        static pthread_mutex_t g_cardOpMutex = PTHREAD_MUTEX_INITIALIZER;
++        static int g_ownerLockFd = -1;
+         static std::atomic<int> g_cardState(CARD_HEALTHY);
++        static std::atomic<bool> g_darkStandby(false);
+         static pthread_mutex_t g_edidMutex = PTHREAD_MUTEX_INITIALIZER;
+         static struct ehd_edid_info g_edidInfo = {0, 0, 0, EHD_CARD_SUPPORTED_MODES, EHD_CARD_SUPPORTED_MODES, "", "", {0}, 0};
+         static bool g_edidLoaded = false;
+@@ -187,6 +191,18 @@
+         bool IsCardHealthy() NO_THROW { return !IsShuttingDown() && GetCardState() == CARD_HEALTHY && hda != NULL; }
+         void SetPlaybackPaused(bool paused) NO_THROW { g_paused.store(paused, std::memory_order_release); }
+         void SetStillPicture(bool still) NO_THROW { g_stillPicture.store(still, std::memory_order_release); }
++        bool IsStillPicture() NO_THROW { return g_stillPicture.load(std::memory_order_acquire); }
++        bool IsPaused() NO_THROW { return g_paused.load(std::memory_order_acquire); }
++        bool IsDarkStandby() NO_THROW { return g_darkStandby.load(std::memory_order_acquire); }
++
++        static bool LockCardOpTimed(int timeoutMs) NO_THROW
++        {
++            struct timespec ts = mono_deadline(timeoutMs);
++            return pthread_mutex_clocklock(&g_cardOpMutex, CLOCK_MONOTONIC, &ts) == 0;
++        }
++
++        static bool VerifyPlayerReadsData(hd_channel_t *ch, volatile hd_data_t *h, int timeoutMs);
++        static void DetachChannelsAndClose(hd_channel_t *&sOut, hd_channel_t *&oOut);
+         void SetPlayActive(bool active) NO_THROW { g_playActive.store(active, std::memory_order_release); }
+         void SetH264StreamActive(bool active) NO_THROW { g_h264StreamActive.store(active, std::memory_order_release); }
+         void NoteDataWaiting() NO_THROW { g_lastWaitingMs.store(mono_ms(), std::memory_order_release); }
+@@ -658,11 +674,15 @@
+             bool ok = false;
+             if (!forceHw && ehd_edid_read_cache(EHD_EDID_CACHE_PATH, &tmp) == 0) {
+                 ok = true;
+-            } else if (GetCardState() != CARD_RECOVERING && GetCardState() != CARD_ATTACHING) {
+-                if (ehd_edid_read_bar1(&tmp) == 0) {
+-                    (void)ehd_edid_write_cache(EHD_EDID_CACHE_PATH, &tmp);
+-                    ok = true;
++            } else if (!IsShuttingDown() && LockCardOpTimed(1000)) {
++                /* Serialized under g_cardOpMutex so PVCI-I2C never overlaps hdctrld/setsi9030 or recovery. */
++                if (GetCardState() == CARD_HEALTHY && !IsShuttingDown()) {
++                    if (ehd_edid_read_bar1(&tmp) == 0) {
++                        (void)ehd_edid_write_cache(EHD_EDID_CACHE_PATH, &tmp);
++                        ok = true;
++                    }
+                 }
++                pthread_mutex_unlock(&g_cardOpMutex);
+             }
+             pthread_mutex_lock(&g_edidMutex);
+             if (ok || !g_edidLoaded) {
+@@ -708,9 +728,18 @@
+             interlaceOut = g_activeOutInt.load(std::memory_order_acquire);
+         }
+ 
+-        bool ApplyOutputMode(int w, int h, int fps, int il, int HDaspect)
++        /* Must be called with g_cardOpMutex held!
++         * Synchronizes hdctrld/hdplayer restart cleanly (CARD_RECOVERING before video_mode.changed++,
++         * detached channels, osd_flush_count=-1 sentinel, VerifyPlayerReadsData, NotifyVideoSyncReset). */
++        static bool ApplyOutputModeLocked(int w, int h, int fps, int il, int HDaspect, bool allowWhenDark)
+         {
+-            if (IsShuttingDown() || GetCardState() == CARD_RECOVERING) return false;
++            if (IsShuttingDown()) return false;
++            if (!allowWhenDark && g_darkStandby.load(std::memory_order_acquire))
++                return false;
++            int curState = GetCardState();
++            if (curState == CARD_RECOVERING || curState == CARD_ATTACHING || curState == CARD_FAILED)
++                return false;
++
+             /* Clamp strictly to real modes supported by unaltered karte.bin:
+              * 1080 is always interlaced (hdctrld has #if 0 on 1080p); 720 is always progressive. */
+             if (h >= 1000) {
+@@ -725,38 +754,37 @@
+                 fps = 50;
+             }
+ 
++            int wantOutD = (RBSetup.HDdmode == HD_DMODE_DVI) ? HD_VM_OUTD_DVI : HD_VM_OUTD_HDMI;
++            int wantOutDA = (RBSetup.ac3 == 1) ? HD_VM_OUTDA_AC3 : HD_VM_OUTDA_PCM;
++            int wantOutA = HD_VM_OUTA_OFF;
++            if (RBSetup.HDamode == HD_AMODE_YUV)      wantOutA = HD_VM_OUTA_YUV;
++            else if (RBSetup.HDamode == HD_AMODE_YC)  wantOutA = HD_VM_OUTA_YC;
++            else if (RBSetup.HDamode == HD_AMODE_RGB) wantOutA = HD_VM_OUTA_RGB;
++            else                                      wantOutA = HD_VM_OUTA_OFF;
++            if (wantOutA != HD_VM_OUTA_OFF) {
++                if (RBSetup.HDaport == HD_APORT_MDIN)          wantOutA |= HD_VM_OUTA_PORT_MDIN;
++                else if (RBSetup.HDaport == HD_APORT_SCART)    wantOutA |= HD_VM_OUTA_PORT_SCART;
++                else if (RBSetup.HDaport == HD_APORT_SCART_V0) wantOutA |= HD_VM_OUTA_PORT_SCART_V0;
++                else if (RBSetup.HDaport == HD_APORT_SCART_V1) wantOutA |= HD_VM_OUTA_PORT_SCART_V1;
++            }
++            /* Never set norm=1 (causes unsafe DSPC_SET_VOP inside hdplayer)
++             * and never set hdctrld auto_format=1 (forces 576i without EDID/hysteresis). */
++            int wantNorm = 0;
++            int wantDeint = (RBSetup.HDdeint == HD_VM_DEINT_OFF) ? HD_VM_DEINT_OFF : HD_VM_DEINT_AUTO;
++            int wantAuto = HD_VM_AUTO_OFF;
++
+             int prevW = 0, prevH = 0, prevFps = 50, prevIl = 0;
+             int64_t tStart = mono_ms();
+             bool modeDirty = false;
++            volatile hd_data_t *localHda = NULL;
+             {
+                 ShmReadGuard guard;
+                 if (!hda) return false;
++                localHda = hda;
+                 prevW = hda->video_mode.width;
+                 prevH = hda->video_mode.height;
+                 prevFps = hda->video_mode.framerate;
+                 prevIl = hda->video_mode.interlace;
+-
+-                int wantOutD = (RBSetup.HDdmode == HD_DMODE_DVI) ? HD_VM_OUTD_DVI : HD_VM_OUTD_HDMI;
+-                int wantOutDA = (RBSetup.ac3 == 1) ? HD_VM_OUTDA_AC3 : HD_VM_OUTDA_PCM;
+-                int wantOutA = HD_VM_OUTA_OFF;
+-                if (RBSetup.HDamode == HD_AMODE_YUV)      wantOutA = HD_VM_OUTA_YUV;
+-                else if (RBSetup.HDamode == HD_AMODE_YC)  wantOutA = HD_VM_OUTA_YC;
+-                else if (RBSetup.HDamode == HD_AMODE_RGB) wantOutA = HD_VM_OUTA_RGB;
+-                else if (RBSetup.HDamode == HD_AMODE_OFF) wantOutA = HD_VM_OUTA_OFF;
+-                else                                      wantOutA = HD_VM_OUTA_OFF;
+-                if (wantOutA != HD_VM_OUTA_OFF) {
+-                    if (RBSetup.HDaport == HD_APORT_MDIN)          wantOutA |= HD_VM_OUTA_PORT_MDIN;
+-                    else if (RBSetup.HDaport == HD_APORT_SCART)    wantOutA |= HD_VM_OUTA_PORT_SCART;
+-                    else if (RBSetup.HDaport == HD_APORT_SCART_V0) wantOutA |= HD_VM_OUTA_PORT_SCART_V0;
+-                    else if (RBSetup.HDaport == HD_APORT_SCART_V1) wantOutA |= HD_VM_OUTA_PORT_SCART_V1;
+-                }
+-
+-                /* Never set norm=1 (causes unsafe DSPC_SET_VOP inside hdplayer)
+-                 * and never set hdctrld auto_format=1 (forces 576i without EDID/hysteresis). */
+-                int wantNorm = 0;
+-                int wantDeint = (RBSetup.HDdeint == HD_VM_DEINT_OFF) ? HD_VM_DEINT_OFF : HD_VM_DEINT_AUTO;
+-                int wantAuto = HD_VM_AUTO_OFF;
+-
+                 modeDirty =
+                     (hda->video_mode.outputd != wantOutD) ||
+                     (hda->video_mode.outputda != wantOutDA) ||
+@@ -768,8 +796,33 @@
+                     (hda->video_mode.norm != wantNorm) ||
+                     (hda->video_mode.deinterlacer != wantDeint) ||
+                     (hda->video_mode.auto_format != wantAuto);
++            }
++
++            g_activeOutW.store(w, std::memory_order_release);
++            g_activeOutH.store(h, std::memory_order_release);
++            g_activeOutFps.store(fps, std::memory_order_release);
++            g_activeOutInt.store(il, std::memory_order_release);
+ 
+-                if (modeDirty) {
++            if (modeDirty && !IsShuttingDown()) {
++                /* Enter CARD_RECOVERING and detach channels BEFORE writing video_mode.changed++
++                 * so neither VideoPlayerHd nor WatchdogThread can race hdctrld's player restart. */
++                g_cardState.store(CARD_RECOVERING, std::memory_order_release);
++
++                hd_channel_t *oldS = NULL, *oldO = NULL;
++                DetachChannelsAndClose(oldS, oldO);
++
++                int ev0 = 0;
++                {
++                    ShmReadGuard guard;
++                    if (!hda) {
++                        g_cardState.store(CARD_STALLED, std::memory_order_release);
++                        return false;
++                    }
++                    localHda = hda;
++                    ev0 = hda->event;
++                    hda->osd_flush_count = -1;
++                    hda->hd_shutdown = 0;
++                    hda->hdp_enable = 1;
+                     hda->video_mode.outputd = wantOutD;
+                     hda->video_mode.outputda = wantOutDA;
+                     hda->video_mode.outputa = wantOutA;
+@@ -784,86 +837,197 @@
+                     hda->video_mode.changed = hda->video_mode.changed + 1;
+                     (void)hda->video_mode.changed;
+                 }
+-            }
+-            g_activeOutW.store(w, std::memory_order_release);
+-            g_activeOutH.store(h, std::memory_order_release);
+-            g_activeOutFps.store(fps, std::memory_order_release);
+-            g_activeOutInt.store(il, std::memory_order_release);
+ 
+-            if (modeDirty && !IsShuttingDown()) {
+-                bool sawStop = false;
+-                int64_t stopDeadline = mono_ms() + 600;
++                /* Wait for hdctrld to acknowledge the mode switch (stop player or advance event). */
++                bool sawAck = false;
++                int64_t stopDeadline = mono_ms() + 1200;
+                 while (!IsShuttingDown() && mono_ms() < stopDeadline) {
+                     {
+                         ShmTryReadGuard guard;
+-                        if (guard.Locked() && hda && hda->hdp_running == 0) {
+-                            sawStop = true;
++                        if (guard.Locked() && hda &&
++                            (hda->hdp_running == 0 || hda->event != ev0 || hda->osd_flush_count == 0)) {
++                            sawAck = true;
++                            break;
++                        }
++                    }
++                    usleep(20000);
++                }
++
++                /* Wait for restarted hdplayer to finish init() (osd_flush_count == 0 && hdp_running == 1). */
++                bool upOk = false;
++                int64_t upDeadline = mono_ms() + 4500;
++                while (!IsShuttingDown() && mono_ms() < upDeadline) {
++                    {
++                        ShmTryReadGuard guard;
++                        if (guard.Locked() && hda && hda->hdc_running == 1 &&
++                            hda->hdp_running == 1 && !hda->hdp_terminate &&
++                            !hda->hd_shutdown &&
++                            (!sawAck || hda->osd_flush_count == 0)) {
++                            upOk = true;
+                             break;
+                         }
+                     }
+                     usleep(25000);
+                 }
+-                if (sawStop && !IsShuttingDown()) {
+-                    int prevSt = g_cardState.exchange(CARD_RECOVERING, std::memory_order_acq_rel);
+-                    int64_t upDeadline = mono_ms() + 4500;
+-                    bool upOk = false;
+-                    while (!IsShuttingDown() && mono_ms() < upDeadline) {
+-                        {
++
++                bool readsOk = false;
++                hd_channel_t *newStream = NULL;
++                hd_channel_t *newOsd = NULL;
++                if (upOk && !IsShuttingDown() && localHda) {
++                    newStream = OpenDetachedChannel(HDCH_STREAM1, 2000);
++                    newOsd = newStream ? OpenDetachedChannel(HDCH_OSD, 2000) : NULL;
++                    readsOk = (newStream && newOsd) &&
++                              VerifyPlayerReadsData(newStream, localHda, EHD_T_PLAYER_PROBE_MS);
++                }
++
++                if (readsOk && !IsShuttingDown()) {
++                    pthread_rwlock_wrlock(&g_shmRwLock);
++                    hd_channel_t *p1 = chStream1.SwapHandle(newStream);
++                    hd_channel_t *p2 = chOsd.SwapHandle(newOsd);
++                    if (hda) {
++                        hda->osd_dont_touch = 0;
++                        hda->osd_hidden = 0;
++                        hda->plane[2].enable = 1;
++                        hda->plane[2].alpha = 255;
++                        hda->plane[2].osd_scale = RBSetup.HDfb_dbd ? HD_VM_SCALE_FB_DBD : HD_VM_SCALE_FB_FIT;
++                        hda->plane[2].ws = RBSetup.HDfb_dbd ? -1 : 0;
++                        hda->plane[2].hs = 0;
++                        __sync_synchronize();
++                        hda->plane[2].changed = hda->plane[2].changed + 1;
++                    }
++                    pthread_rwlock_unlock(&g_shmRwLock);
++                    if (p1) hd_channel_close(p1);
++                    if (p2) hd_channel_close(p2);
++                    NotifyVideoSyncReset();
++                    g_cardState.store(CARD_HEALTHY, std::memory_order_release);
++                    isyslog_rb("SetVideomode: %dx%d%c%d -> %dx%d%c%d (Schwarzphase %lld ms, ack=%d, upOk=%d, readsOk=1)\n",
++                               prevW, prevH, prevIl ? 'i' : 'p', prevFps,
++                               w, h, il ? 'i' : 'p', fps,
++                               (long long)(mono_ms() - tStart), sawAck ? 1 : 0, upOk ? 1 : 0);
++                } else {
++                    if (newStream) hd_channel_close(newStream);
++                    if (newOsd) hd_channel_close(newOsd);
++                    if (!IsShuttingDown())
++                        g_cardState.store(CARD_STALLED, std::memory_order_release);
++                    esyslog_rb("SetVideomode: %dx%d%c%d -> %dx%d%c%d Player-Sync fehlgeschlagen (%lld ms, ack=%d upOk=%d readsOk=%d)\n",
++                               prevW, prevH, prevIl ? 'i' : 'p', prevFps,
++                               w, h, il ? 'i' : 'p', fps,
++                               (long long)(mono_ms() - tStart), sawAck ? 1 : 0, upOk ? 1 : 0, readsOk ? 1 : 0);
++                    return false;
++                }
++            }
++            SetAspect(HDaspect, true);
++            return modeDirty;
++        }
++
++        bool ApplyOutputMode(int w, int h, int fps, int il, int HDaspect)
++        {
++            if (IsShuttingDown() || g_darkStandby.load(std::memory_order_acquire))
++                return false;
++            if (!LockCardOpTimed(150))
++                return false;
++            bool dirty = ApplyOutputModeLocked(w, h, fps, il, HDaspect, false);
++            pthread_mutex_unlock(&g_cardOpMutex);
++            return dirty;
++        }
++
++        bool SetDarkStandby(bool dark) NO_THROW
++        {
++            if (IsShuttingDown())
++                return false;
++            if (!LockCardOpTimed(2000))
++                return false;
++
++            if (dark) {
++                g_darkStandby.store(true, std::memory_order_release);
++                int curState = GetCardState();
++                if (curState == CARD_HEALTHY) {
++                    g_cardState.store(CARD_RECOVERING, std::memory_order_release);
++                    hd_channel_t *oldS = NULL, *oldO = NULL;
++                    DetachChannelsAndClose(oldS, oldO);
++
++                    int ev0 = 0;
++                    volatile hd_data_t *localHda = NULL;
++                    {
++                        ShmReadGuard guard;
++                        if (hda) {
++                            localHda = hda;
++                            ev0 = hda->event;
++                            hda->osd_flush_count = -1;
++                            hda->video_mode.outputd = HD_VM_OUTD_OFF;
++                            hda->video_mode.outputa = HD_VM_OUTA_OFF;
++                            hda->osd_hidden = 1;
++                            hda->plane[2].enable = 0;
++                            __sync_synchronize();
++                            hda->plane[2].changed = hda->plane[2].changed + 1;
++                            hda->video_mode.changed = hda->video_mode.changed + 1;
++                            (void)hda->video_mode.changed;
++                        }
++                    }
++                    size_t fbLen = 0;
++                    void *fb = hdshm_map_fb(&fbLen);
++                    if (fb) {
++                        hdshm_bar_zero32(fb, fbLen);
++                        hdshm_unmap_fb(fb, fbLen);
++                    }
++                    if (localHda) {
++                        int64_t stopDeadline = mono_ms() + 1200;
++                        bool sawAck = false;
++                        while (!IsShuttingDown() && mono_ms() < stopDeadline) {
++                            ShmTryReadGuard guard;
++                            if (guard.Locked() && hda &&
++                                (hda->hdp_running == 0 || hda->event != ev0 || hda->osd_flush_count == 0)) {
++                                sawAck = true;
++                                break;
++                            }
++                            usleep(20000);
++                        }
++                        int64_t upDeadline = mono_ms() + 4000;
++                        while (!IsShuttingDown() && mono_ms() < upDeadline) {
+                             ShmTryReadGuard guard;
+                             if (guard.Locked() && hda && hda->hdc_running == 1 &&
+-                                hda->hdp_running == 1 && !hda->hdp_terminate &&
+-                                !hda->hd_shutdown && hda->osd_flush_count == 0) {
+-                                upOk = true;
++                                hda->hdp_running == 1 && (!sawAck || hda->osd_flush_count == 0)) {
+                                 break;
+                             }
++                            usleep(25000);
+                         }
+-                        usleep(40000);
+-                    }
+-                    if (upOk && !IsShuttingDown()) {
+-                        hd_channel_t *newStream = OpenDetachedChannel(HDCH_STREAM1, 1500);
+-                        hd_channel_t *newOsd = newStream ? OpenDetachedChannel(HDCH_OSD, 1500) : NULL;
+-                        if (newStream && newOsd) {
++                        hd_channel_t *ns = OpenDetachedChannel(HDCH_STREAM1, 1500);
++                        hd_channel_t *no = ns ? OpenDetachedChannel(HDCH_OSD, 1500) : NULL;
++                        if (ns && no) {
+                             pthread_rwlock_wrlock(&g_shmRwLock);
+-                            hd_channel_t *p1 = chStream1.SwapHandle(newStream);
+-                            hd_channel_t *p2 = chOsd.SwapHandle(newOsd);
++                            hd_channel_t *p1 = chStream1.SwapHandle(ns);
++                            hd_channel_t *p2 = chOsd.SwapHandle(no);
+                             pthread_rwlock_unlock(&g_shmRwLock);
+                             if (p1) hd_channel_close(p1);
+                             if (p2) hd_channel_close(p2);
+                         } else {
+-                            if (newStream) hd_channel_close(newStream);
+-                            if (newOsd) hd_channel_close(newOsd);
+-                        }
+-                        {
+-                            ShmReadGuard guard;
+-                            if (hda) {
+-                                hda->osd_dont_touch = 0;
+-                                hda->osd_hidden = 0;
+-                                hda->plane[2].enable = 1;
+-                                hda->plane[2].alpha = 255;
+-                                hda->plane[2].osd_scale = RBSetup.HDfb_dbd ? HD_VM_SCALE_FB_DBD : HD_VM_SCALE_FB_FIT;
+-                                hda->plane[2].ws = RBSetup.HDfb_dbd ? -1 : 0;
+-                                hda->plane[2].hs = 0;
+-                                __sync_synchronize();
+-                                hda->plane[2].changed = hda->plane[2].changed + 1;
+-                            }
++                            if (ns) hd_channel_close(ns);
++                            if (no) hd_channel_close(no);
+                         }
+-                        NotifyVideoSyncReset();
+                     }
+-                    g_cardState.store((prevSt == CARD_FAILED) ? CARD_FAILED : CARD_HEALTHY,
+-                                      std::memory_order_release);
+-                    isyslog_rb("SetVideomode: %dx%d%c%d -> %dx%d%c%d (Schwarzphase %lld ms, upOk=%d)\n",
+-                               prevW, prevH, prevIl ? 'i' : 'p', prevFps,
+-                               w, h, il ? 'i' : 'p', fps,
+-                               (long long)(mono_ms() - tStart), upOk ? 1 : 0);
++                    g_cardState.store(CARD_HEALTHY, std::memory_order_release);
+                 }
++                isyslog_rb("Dunkelbetrieb aktiviert (VDR haelt Kartenbesitz, HDMI digital=255)\n");
++                pthread_mutex_unlock(&g_cardOpMutex);
++                return true;
++            } else {
++                g_darkStandby.store(false, std::memory_order_release);
++                int w = g_activeOutW.load(std::memory_order_acquire);
++                int h = g_activeOutH.load(std::memory_order_acquire);
++                int fps = g_activeOutFps.load(std::memory_order_acquire);
++                int il = g_activeOutInt.load(std::memory_order_acquire);
++                if (w <= 0 || h <= 0) { w = 1280; h = 720; fps = 50; il = 0; }
++                (void)ApplyOutputModeLocked(w, h, fps > 0 ? fps : 50, il, -1, true);
++                isyslog_rb("Dunkelbetrieb beendet (HDMI wieder hell: %dx%d%c%d)\n", w, h, il ? 'i' : 'p', fps > 0 ? fps : 50);
++                pthread_mutex_unlock(&g_cardOpMutex);
++                return true;
+             }
+-            SetAspect(HDaspect, true);
+-            return modeDirty;
+         }
+ 
+         void SetVideomode(int HDaspect)
+         {
+-            if (IsShuttingDown() || GetCardState() == CARD_RECOVERING) return;
++            if (IsShuttingDown() || g_darkStandby.load(std::memory_order_acquire))
++                return;
+             if (RBSetup.HDauto_format == HD_VM_AUTO_ON) {
+                 int edidOk = 0, hpd = 0;
+                 uint32_t tvM = 0, cardM = 0, useM = 0;
+@@ -977,6 +1141,14 @@
+             }
+             if (pid == 0) {
+                 (void)setpgid(0, 0);
++                if (g_ownerLockFd >= 0) {
++                    int fl = fcntl(g_ownerLockFd, F_GETFD);
++                    if (fl >= 0)
++                        (void)fcntl(g_ownerLockFd, F_SETFD, fl & ~FD_CLOEXEC);
++                    char fdbuf[16];
++                    snprintf(fdbuf, sizeof(fdbuf), "%d", g_ownerLockFd);
++                    setenv("EHD_OWNER_FD", fdbuf, 1);
++                }
+                 const char *argv_exec[5] = { ctl, "reset", useStage, fw, NULL };
+                 execv(ctl, (char *const *)argv_exec);
+                 _exit(127);
+@@ -1203,6 +1375,16 @@
+             ::hd_deinit(0);
+             (void)hdshm_bar1_use_lock(0);
+ 
++            if (g_ownerLockFd < 0 && hdshm_card_owner_acquire(&g_ownerLockFd) != 0) {
++                esyslog_rb("Watchdog Stufe 3: Kartenbesitzsperre nicht erhalten, breche Reset ab\n");
++                return false;
++            }
++            if (hdshm_bar1_use_refcount() > 0) {
++                esyslog_rb("Watchdog Stufe 3: BAR1-Referenzzaehler=%d != 0, verweigere Reset\n",
++                           hdshm_bar1_use_refcount());
++                return false;
++            }
++
+             if (!RunExternalReset(stage) || IsShuttingDown())
+                 return false;
+ 
+@@ -1277,6 +1459,8 @@
+         {
+             if (IsShuttingDown() || IsExternalBootInProgress() || !hdshm_pci_present())
+                 return false;
++            if (g_ownerLockFd < 0 && hdshm_card_owner_acquire(&g_ownerLockFd) != 0)
++                return false;
+             if (hdshm_bar1_use_lock(1) != 0)
+                 return false;
+             if (::hd_init(0) != 0) {
+@@ -1388,7 +1572,9 @@
+             while (!wd_sleep_ms(200, true)) {
+                 unsigned reqId = g_manualResetReqId.load(std::memory_order_acquire);
+                 if (reqId != g_manualResetDoneId.load(std::memory_order_acquire)) {
++                    pthread_mutex_lock(&g_cardOpMutex);
+                     HandleManualReset(reqId);
++                    pthread_mutex_unlock(&g_cardOpMutex);
+                     stallSinceMs = 0; prevRp = -1;
+                     sawHealthyFrames = false; zeroFrmSinceMs = 0; zeroFrmRpMoves = 0; stage0Retries = 0;
+                     nextFailedRetryMs = mono_ms() + 15000;
+@@ -1399,7 +1585,12 @@
+                 if (GetCardState() == CARD_ATTACHING) {
+                     if (attachStartMs == 0)
+                         attachStartMs = now;
+-                    if (TryAttachReadyCard()) {
++                    bool attached = false;
++                    if (pthread_mutex_trylock(&g_cardOpMutex) == 0) {
++                        attached = TryAttachReadyCard();
++                        pthread_mutex_unlock(&g_cardOpMutex);
++                    }
++                    if (attached) {
+                         attachStartMs = 0;
+                         stallSinceMs = 0;
+                         prevRp = -1;
+@@ -1415,7 +1606,11 @@
+                 }
+                 if (GetCardState() == CARD_FAILED) {
+                     if (now < nextFailedRetryMs) continue;
+-                    if (RecoverStage3FullReload("full")) {
++                    bool failRec = false;
++                    pthread_mutex_lock(&g_cardOpMutex);
++                    failRec = RecoverStage3FullReload("full");
++                    pthread_mutex_unlock(&g_cardOpMutex);
++                    if (failRec) {
+                         g_recoveryCount.fetch_add(1, std::memory_order_acq_rel);
+                         set_last_stage("vollreset");
+                         g_needRestore.store(true, std::memory_order_release);
+@@ -1428,6 +1623,7 @@
+                 }
+ 
+                 if (GetCardState() == CARD_RECOVERING ||
++                    g_darkStandby.load(std::memory_order_acquire) ||
+                     g_paused.load(std::memory_order_acquire) || g_stillPicture.load(std::memory_order_acquire)) {
+                     stallSinceMs = 0;
+                     sawHealthyFrames = false; zeroFrmSinceMs = 0; zeroFrmRpMoves = 0; stage0Retries = 0;
+@@ -1536,6 +1732,17 @@
+ 
+                 if (!needTrigger || IsShuttingDown()) continue;
+ 
++                /* Serialize recovery against ApplyOutputMode/SetDarkStandby/RefreshEdid (single card owner). */
++                if (pthread_mutex_trylock(&g_cardOpMutex) != 0) {
++                    stallSinceMs = 0;
++                    continue;
++                }
++                if (GetCardState() == CARD_RECOVERING || g_darkStandby.load(std::memory_order_acquire) || IsShuttingDown()) {
++                    pthread_mutex_unlock(&g_cardOpMutex);
++                    stallSinceMs = 0;
++                    continue;
++                }
++
+                 g_cardState.store(CARD_STALLED, std::memory_order_release);
+                 unsigned nstall = g_stallCount.fetch_add(1, std::memory_order_acq_rel) + 1;
+                 esyslog_rb("eHD-Stillstand #%u erkannt (pci=%d hdc=%d hdp=%d stc=%d pts=%d frames=%d stream_rw=%d/%d)\n",
+@@ -1561,6 +1768,7 @@
+                 if (pciOk && RecoverStage1Channels(snapStc, snapRp)) { recovered = true; stageName = "kanaele"; }
+                 else if (pciOk && RecoverStage2Hdctrld()) { recovered = true; stageName = "hdctrld"; }
+                 else if (RecoverStage3FullReload("full")) { recovered = true; stageName = "vollreset"; }
++                pthread_mutex_unlock(&g_cardOpMutex);
+ 
+                 {
+                     FlightRecCounters endCnt;
+@@ -1676,8 +1884,16 @@
+             if (old1) hd_channel_close(old1);
+             if (old2) hd_channel_close(old2);
+             if (oldArea) hd_free_area(oldArea);
++            pthread_mutex_lock(&g_statMutex);
++            void (*unmapCb)() = g_fbUnmapCb;
++            pthread_mutex_unlock(&g_statMutex);
++            if (unmapCb) unmapCb();
+             ::hd_deinit(0);
+             (void)hdshm_bar1_use_lock(0);
++            if (g_ownerLockFd >= 0) {
++                hdshm_card_owner_release(g_ownerLockFd);
++                g_ownerLockFd = -1;
++            }
+         }
+ 
+         int InitHda()
+@@ -1690,6 +1906,11 @@
+                 return 1;
+             }
+ 
++            /* Single Card Owner: VDR claims exclusive card ownership before mapping BAR1. */
++            if (g_ownerLockFd < 0 && hdshm_card_owner_acquire(&g_ownerLockFd) != 0) {
++                esyslog_rb("HDE: Kartenbesitzsperre nicht erhalten (anderer Prozess aktiv?), breche ab.\n");
++                return 1;
++            }
+             /* MUST NOT map BAR1 if exclusive reset lock is held (review5.md #1). */
+             if (hdshm_bar1_use_lock(1) != 0) {
+                 esyslog_rb("HDE: BAR1-Sperre nicht erhalten (Reset aktiv?), breche ab.\n");
+diff -ruN a/HdCommChannel.h b/HdCommChannel.h
+--- a/HdCommChannel.h	2026-12-29 22:18:16.581739803 +0100
++++ b/HdCommChannel.h	2026-12-29 22:18:16.609739768 +0100
+@@ -101,6 +101,10 @@
+ 
+         void SetPlaybackPaused(bool paused) NO_THROW;
+         void SetStillPicture(bool still) NO_THROW;
++        bool IsStillPicture() NO_THROW;
++        bool IsPaused() NO_THROW;
++        bool SetDarkStandby(bool dark) NO_THROW;
++        bool IsDarkStandby() NO_THROW;
+         void SetPlayActive(bool active) NO_THROW;
+         void SetH264StreamActive(bool active) NO_THROW;
+         void NoteDataWaiting() NO_THROW;
+diff -ruN a/ReelBoxDevice.c b/ReelBoxDevice.c
+--- a/ReelBoxDevice.c	2026-12-29 22:18:16.585739798 +0100
++++ b/ReelBoxDevice.c	2026-12-29 22:18:16.613739762 +0100
+@@ -1407,9 +1407,24 @@
+             return;
+         if (!HdCommChannel::IsCardHealthy())
+             return;
++        /* Never turn HDMI back on during dark standby, and never wipe a Timeshift/mark still picture (pmStill). */
++        if (HdCommChannel::IsDarkStandby() || HdCommChannel::IsStillPicture() || HdCommChannel::IsPaused())
++            return;
+         if (liveChannelIsHevc_.load(std::memory_order_acquire))
+             return;
+ 
++        bool isReplay = (Replaying() && !Transferring());
++        if (isReplay) {
++            cMutexLock ctrlLock;
++            cControl *ctrl = cControl::Control(ctrlLock, true);
++            if (cDvbPlayerControl *pc = dynamic_cast<cDvbPlayerControl *>(ctrl)) {
++                bool play = true, fwd = true;
++                int speed = -1;
++                if (pc->GetReplayMode(play, fwd, speed) && (!play || speed >= 0))
++                    return;
++            }
++        }
++
+         int picW = 0, picH = 0, hdp = 0, paused = 0, trick = 0;
+         {
+             HdCommChannel::ShmTryReadGuard guard;
+@@ -1465,11 +1480,12 @@
+                 autoCandSinceMs_ = now;
+                 return;
+             }
+-            int64_t holdMs = autoSwitchPending_ ? 400 : 8000;
++            /* On recording start, switch fast (50 ms) before cDvbPlayer buffers seconds of video. */
++            int64_t holdMs = autoSwitchPending_ ? (isReplay ? 50 : 400) : 8000;
+             if (now - autoCandSinceMs_ < holdMs)
+                 return;
+             doSwitch = true;
+-            reason = autoSwitchPending_ ? (Replaying() && !Transferring() ? "Wiedergabe" : "Kanalwechsel") : "Formatwechsel";
++            reason = autoSwitchPending_ ? (isReplay ? "Wiedergabe" : "Kanalwechsel") : "Formatwechsel";
+             autoSwitchPending_ = false;
+             autoCandW_ = autoCandH_ = 0;
+             autoCandSinceMs_ = 0;
+@@ -1477,9 +1493,50 @@
+         }
+ 
+         if (doSwitch) {
+-            isyslog_rb("Auto-Aufloesung (%s): Quelle %dx%d -> HDMI %dx%d%c%d (EDID ok=%d usable=0x%x)\n",
+-                       reason, picW, picH, tw, th, til ? 'i' : 'p', tfps, edidOk, useM);
+-            (void)HdCommChannel::ApplyOutputMode(tw, th, tfps, til, -1);
++            int replayResumeIdx = -1;
++            bool pausedForSwitch = false;
++            if (isReplay) {
++                {
++                    cMutexLock lock(&tsSyncMutex_);
++                    if (savedReplayValid_ && savedReplayIndex_ >= 0)
++                        replayResumeIdx = savedReplayIndex_;
++                }
++                cMutexLock ctrlLock;
++                cControl *ctrl = cControl::Control(ctrlLock, true);
++                if (cDvbPlayerControl *pc = dynamic_cast<cDvbPlayerControl *>(ctrl)) {
++                    int cur = -1, tot = -1;
++                    if (replayResumeIdx < 0 && pc->GetIndex(cur, tot, false) && cur >= 0)
++                        replayResumeIdx = cur;
++                    if (replayResumeIdx < 0)
++                        replayResumeIdx = 0;
++                    /* Pause cDvbPlayer before mode switch so it stops buffering into the card
++                     * and cannot hit EOF/MAXSTUCKATEOF on short recordings (<= 6 s). */
++                    pc->Pause();
++                    pausedForSwitch = true;
++                }
++            }
++
++            isyslog_rb("Auto-Aufloesung (%s): Quelle %dx%d -> HDMI %dx%d%c%d (EDID ok=%d usable=0x%x, replayIdx=%d)\n",
++                       reason, picW, picH, tw, th, til ? 'i' : 'p', tfps, edidOk, useM, replayResumeIdx);
++            bool switched = HdCommChannel::ApplyOutputMode(tw, th, tfps, til, -1);
++
++            if (pausedForSwitch) {
++                cMutexLock ctrlLock;
++                cControl *ctrl = cControl::Control(ctrlLock, true);
++                if (cDvbPlayerControl *pc = dynamic_cast<cDvbPlayerControl *>(ctrl)) {
++                    ResetVideoSync();
++                    ClearLiveQueue(false);
++                    ZeroCardPictureSize();
++                    if (videoPlayer_) {
++                        videoPlayer_->Clear();
++                        videoPlayer_->Start();
++                    }
++                    if (switched && replayResumeIdx >= 0)
++                        pc->Goto(replayResumeIdx, false);
++                    else
++                        pc->Play();
++                }
++            }
+         }
+     }
+ 
+@@ -1593,8 +1650,10 @@
+ 
+     bool ReelBoxDevice::DrainDevice(void)
+     {
+-        if (!HdCommChannel::IsCardHealthy() || HdCommChannel::IsShuttingDown())
++        if (HdCommChannel::IsShuttingDown() || HdCommChannel::GetCardState() == HdCommChannel::CARD_FAILED)
+             return true;
++        if (!HdCommChannel::IsCardHealthy())
++            return false; /* CARD_RECOVERING / CARD_ATTACHING: keep replay alive across mode switch */
+         return Flush(20);
+     }
+ 
+@@ -2503,12 +2562,15 @@
+ 
+     bool ReelBoxDevice::SetPlayMode(ePlayMode playMode)
+     {
++        ZeroCardPictureSize();
+         {
+             cMutexLock lock(&tsSyncMutex_);
+             autoSwitchPending_ = true;
+             autoCandW_ = autoCandH_ = 0;
+             autoCandSinceMs_ = 0;
+             hevcVideoLogged_ = false;
++            if (playMode == pmNone)
++                savedReplayValid_ = false;
+         }
+         if (playMode == pmNone)
+             liveChannelIsHevc_.store(false, std::memory_order_release);
+diff -ruN a/reelbox.c b/reelbox.c
+--- a/reelbox.c	2026-12-29 22:18:16.581739803 +0100
++++ b/reelbox.c	2026-12-29 22:18:16.613739762 +0100
+@@ -610,6 +610,26 @@
+             }
+             return cString::sprintf("mode set to %s", opt);
+         }
++        if (strcasecmp(Command, "BLANK") == 0)
++        {
++            const char *opt = (Option && *Option) ? Option : "";
++            while (*opt == ' ' || *opt == '\t') opt++;
++            if (!*opt) {
++                return cString::sprintf("blank=%d", HdCommChannel::IsDarkStandby() ? 1 : 0);
++            }
++            if (strcmp(opt, "1") == 0 || strcasecmp(opt, "on") == 0 || strcasecmp(opt, "dunkel") == 0) {
++                bool ok = HdCommChannel::SetDarkStandby(true);
++                if (!ok) ReplyCode = 550;
++                return cString::sprintf("blank=%d ok=%d", HdCommChannel::IsDarkStandby() ? 1 : 0, ok ? 1 : 0);
++            }
++            if (strcmp(opt, "0") == 0 || strcasecmp(opt, "off") == 0 || strcasecmp(opt, "hell") == 0) {
++                bool ok = HdCommChannel::SetDarkStandby(false);
++                if (!ok) ReplyCode = 550;
++                return cString::sprintf("blank=%d ok=%d", HdCommChannel::IsDarkStandby() ? 1 : 0, ok ? 1 : 0);
++            }
++            ReplyCode = 501;
++            return cString("usage: BLANK [0|1]");
++        }
+         if (strcasecmp(Command, "STATUS") == 0)
+         {
+             int st = 0;

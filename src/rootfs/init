@@ -197,7 +197,7 @@ elif [ ! -r /run/mock_ehd.env ]; then
         (
             trap 'rm -f /run/ehd.booting' EXIT
             stamp "Starte eHD parallel zu VDR (720p50 HDMI PCM, FW=$ehd_fw, Frontlicht als Lebenszeichen) ..."
-            if timeout -k 3 45 /usr/bin/ehd-ctl boot "$ehd_fw" >/run/log/ehd.log 2>&1; then
+            if EHD_INIT_BOOT=1 timeout -k 3 45 /usr/bin/ehd-ctl boot "$ehd_fw" >/run/log/ehd.log 2>&1; then
                 stamp "eHD bereit (720p50)"
             else
                 printf '1\n' >/run/avg.ehd_absent

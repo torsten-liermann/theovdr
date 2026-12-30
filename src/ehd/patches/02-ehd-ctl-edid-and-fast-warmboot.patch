@@ -1,0 +1,212 @@
+# EDID-Abfrage ueber SiI9030/I2C (BAR1) + sofortige Warmstart-Lebensprobe nach hartem Neustart (4c)
+diff -ruN a/ehd_ctl.c b/ehd_ctl.c
+--- a/ehd_ctl.c	2026-12-29 17:33:37.286670705 +0100
++++ b/ehd_ctl.c	2026-12-29 17:33:37.290670700 +0100
+@@ -20,6 +20,7 @@
+ 
+ #include <hdchannel.h>
+ #include "hdshm_fb.h"
++#include "hdshm_edid.h"
+ 
+ typedef uint32_t u32;
+ typedef volatile u32 vu;
+@@ -31,7 +32,7 @@
+     ENTRY       = 0x8027f000U,
+     SLOTS       = 224,
+     MAXBOOT     = EHD_T_MAXBOOT_MS,
+-    WARM_MAX    = 8000,
++    WARM_MAX    = 3500,
+     WAIT_MS     = 100,
+     CCB_CTRL_IX = 5,   /* CCB_REG_CCBCTRL = BAR1 + 0x100014 */
+     CCB_CHIP_IX = 3,   /* CCB_REG_CHIPINFO = BAR1 + 0x10000c */
+@@ -218,7 +219,10 @@
+     }
+ }
+ 
+-static int wait_card_ready(int fd, size_t bar_sz, vu *shared, int is_mock, int max_wait)
++static int probe_player_reads_direct(vu *shared, const struct layout *l,
++                                     volatile hd_data_t *h, int timeout_ms);
++
++static int wait_card_ready(int fd, size_t bar_sz, vu *shared, int is_mock, int max_wait, int require_live_ack)
+ {
+     int64_t t0 = now_ms();
+     int stable = 0;
+@@ -257,18 +261,27 @@
+             continue;
+         }
+         if (!configured) {
++            int ev_before = h->event;
+             configure_720p50_pcm(h);
+             configured = 1;
+             if (!is_mock) {
+                 /* hdctrld restarts hdplayer asynchronously on video_mode.changed++;
+-                 * wait for the stop transition so ready is only reported once the
+-                 * restarted hdplayer and its fresh HDCH_STREAM1 are stable. */
+-                long stop_end = now_ms() + 1000;
++                 * wait for the stop transition (or event tick) so ready is only reported
++                 * once the restarted hdplayer and its fresh HDCH_STREAM1 are truly alive. */
++                int saw_ack = 0;
++                long stop_end = now_ms() + 1200;
+                 while (now_ms() < stop_end) {
+-                    if (h->hdp_running == 0)
++                    if (h->hdp_running == 0 || h->event != ev_before) {
++                        saw_ack = 1;
+                         break;
++                    }
+                     usleep(25000);
+                 }
++                if (require_live_ack && !saw_ack) {
++                    fprintf(stderr, "eHD: Warmstart ohne Lebenszeichen von hdctrld (event=%d hdp=%d) -> sofortiges Neuladen\n",
++                            h->event, h->hdp_running);
++                    return 13;
++                }
+                 stable = 0;
+                 continue;
+             }
+@@ -276,6 +289,15 @@
+         if (++stable < (is_mock ? 2 : 5))
+             continue;
+ 
++        if (!is_mock && require_live_ack) {
++            struct layout l2;
++            if (!get_layout(shared, &l2) ||
++                !probe_player_reads_direct(shared, &l2, h, EHD_T_PLAYER_PROBE_MS)) {
++                fprintf(stderr, "eHD: Warmstart-Leseprobe auf HDCH_STREAM1 fehlgeschlagen -> sofortiges Neuladen\n");
++                return 14;
++            }
++        }
++
+         clear_fb(fd, bar_sz);
+         printf("eHD: bereit nach %ld ms (%dx%d i=%d fps=%d digital=%d audio=%d)\n",
+                (long)(now_ms() - t0),
+@@ -368,7 +390,7 @@
+     (void)sem[SEM_SCR3_IX];
+     munmap((void *)sem, 4096);
+ 
+-    return wait_card_ready(fd, bar_sz, shared, 0, MAXBOOT);
++    return wait_card_ready(fd, bar_sz, shared, 0, MAXBOOT, 0);
+ }
+ 
+ /* ---- PCI config & reset helpers (strictly restricted to eHD 1905:8100) ---- */
+@@ -609,6 +631,16 @@
+     if (maxe < 2 || maxe > CONTROL_ENTRIES || area_sz < 256)
+         return 0;
+ 
++    if (q->read_entry != q->write_entry) {
++        int rp0 = q->read_entry;
++        int64_t obs_end = now_ms() + 350;
++        while (now_ms() < obs_end) {
++            if (q->read_entry != rp0)
++                return 1;
++            usleep(20000);
++        }
++    }
++
+     for (int probe = 0; probe < 2; probe++) {
+         hd_packet_clear_t pkt;
+         memset(&pkt, 0, sizeof(pkt));
+@@ -807,7 +839,7 @@
+ 
+     if (is_mock) {
+         /* Mock supervisor watches CCB_REG_CCBCTRL / magic==0 and re-initializes SHM. */
+-        int rc = wait_card_ready(fd, bar_sz, shared, 1, 4000);
++        int rc = wait_card_ready(fd, bar_sz, shared, 1, 4000, 0);
+         munmap((void *)shared, MAP_SIZE);
+         close(fd);
+         if (rc == 0)
+@@ -1192,19 +1224,25 @@
+     int rc = 0;
+     int warm = (shared[0] == HDSHM_MAGIC && shared[6] == 1);
+     if (warm) {
+-        printf("eHD: Karte %s bereits gestartet (Warmstart).\n", dev);
++        printf("eHD: Karte %s bereits gestartet (Warmstart, pruefe Lebenszeichen).\n", dev);
+         struct layout l;
++        int warm_alive = 0;
+         if (get_layout(shared, &l)) {
+             volatile hd_data_t *h = (volatile hd_data_t *)(shared + l.data.off / 4);
+             h->hd_shutdown = 0;
+             h->hdp_enable = 1;
+-            configure_720p50_pcm(h);
++            __sync_synchronize();
++            if (is_mock || probe_player_reads_direct(shared, &l, h, 1200))
++                warm_alive = 1;
++            else
++                fprintf(stderr, "eHD: Warmstart-Vorpruefung stumm (hdc=%d hdp=%d) -> sofortiges Neuladen\n",
++                        h->hdc_running, h->hdp_running);
+         }
+-        rc = wait_card_ready(fd, bar_sz, shared, is_mock, is_mock ? 500 : WARM_MAX);
++        rc = warm_alive ? wait_card_ready(fd, bar_sz, shared, is_mock, is_mock ? 500 : WARM_MAX, !is_mock) : 14;
+         munmap((void *)shared, MAP_SIZE);
+         close(fd);
+         if (rc != 0 && !is_mock) {
+-            puts("eHD: Warmstart fehlgeschlagen, versuche vollstaendiges Neuladen...");
++            puts("eHD: Warmstart fehlgeschlagen, lade Firmware sofort neu...");
+             if (reset_stage_ccb(fw_path) == 0 ||
+                 reset_stage_sysfs(fw_path) == 0 ||
+                 reset_stage_pm(fw_path) == 0 ||
+@@ -1213,6 +1251,11 @@
+                 rc = 0;
+         }
+         hdshm_bar1_reset_lock_release(lock_fd);
++        if (rc == 0 && !is_mock) {
++            struct ehd_edid_info edid;
++            if (ehd_edid_read_bar1(&edid) == 0)
++                (void)ehd_edid_write_cache(EHD_EDID_CACHE_PATH, &edid);
++        }
+         return rc;
+     }
+ 
+@@ -1228,6 +1271,11 @@
+     munmap((void *)shared, MAP_SIZE);
+     close(fd);
+     hdshm_bar1_reset_lock_release(lock_fd);
++    if (rc == 0 && !is_mock) {
++        struct ehd_edid_info edid;
++        if (ehd_edid_read_bar1(&edid) == 0)
++            (void)ehd_edid_write_cache(EHD_EDID_CACHE_PATH, &edid);
++    }
+     return rc;
+ }
+ 
+@@ -2013,17 +2061,40 @@
+     return moving ? 0 : 1;
+ }
+ 
++static int cmd_edid(void)
++{
++    struct ehd_edid_info edid;
++    int rc = ehd_edid_read_bar1(&edid);
++    if (rc != 0) {
++        fprintf(stderr, "eHD edid: Hardwareabfrage fehlgeschlagen (rc=%d)\n", rc);
++        return 1;
++    }
++    (void)ehd_edid_write_cache(EHD_EDID_CACHE_PATH, &edid);
++    char tv_s[128], card_s[128], use_s[128];
++    ehd_edid_format_modes(edid.tv_modes, tv_s, sizeof(tv_s));
++    ehd_edid_format_modes(edid.card_modes, card_s, sizeof(card_s));
++    ehd_edid_format_modes(edid.usable_modes, use_s, sizeof(use_s));
++    printf("eHD edid: ok=%d hpd=%d mfg=%s monitor=%s tv=%s card=%s usable=%s\n",
++           edid.edid_ok, edid.hpd,
++           edid.manufacturer[0] ? edid.manufacturer : "-",
++           edid.monitor_name[0] ? edid.monitor_name : "-",
++           tv_s, card_s, use_s);
++    return 0;
++}
++
+ int main(int argc, char **argv)
+ {
+     if (argc < 2) {
+         fprintf(stderr,
+-                "Aufruf: %s boot <karte.bin> | stop | dunkel | hell | status | reset [auto|player|ccb|sysfs|pm|sbr|rescan] [karte.bin] | "
++                "Aufruf: %s boot <karte.bin> | stop | dunkel | hell | status | edid | reset [auto|player|ccb|sysfs|pm|sbr|rescan] [karte.bin] | "
+                 "playerlog [-f] [-n N] | bild <png> | bild-bewegung [sek] [png1 png2] | dump-fb <png> | fb-hash | watch-osd <ms> | watch-pts <ms>\n",
+                 argv[0]);
+         return 2;
+     }
+     if (strcmp(argv[1], "boot") == 0 && argc >= 3)
+         return cmd_boot(argv[2]);
++    if (strcmp(argv[1], "edid") == 0)
++        return cmd_edid();
+     if (strcmp(argv[1], "reset") == 0) {
+         const char *stage = (argc >= 3) ? argv[2] : "auto";
+         const char *fw = (argc >= 4) ? argv[3] : NULL;

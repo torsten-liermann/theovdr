@@ -61,6 +61,7 @@ struct ScanPreviewItem {
     bool radio = false;
     bool encrypted = false;
     bool hd = false;
+    bool hevc = false;
     int freqKhz = 0;
 };
 
@@ -94,6 +95,7 @@ struct ScanSnapshot {
     int tvEncrypted = 0;
     int radioFta = 0;
     int radioEncrypted = 0;
+    int hevcCount = 0;
     MergeStats mergeStats;
     std::string errorMessage;
     std::vector<ScanPreviewItem> recent;

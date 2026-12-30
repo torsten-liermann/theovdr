@@ -1557,19 +1557,28 @@
             + (m.switchHint ? ' · ' + m.switchHint : '');
         }
         if (btn) {
-          btn.textContent = m.networkOnly ? 'Fernseher-Ausgabe aktivieren' : 'Auf „Nur Netzwerk“ umschalten';
-          btn.onclick = async () => {
+          if (m.switching) {
             btn.disabled = true;
-            try {
-              const target = m.networkOnly ? 'tv' : 'network-only';
-              const res = await api('/api/mode', 'POST', { mode: target });
-              showBanner(res.message || 'Betriebsart umgestellt.', 'ok');
-              setTimeout(loadStatus, 2500);
-            } catch (e) {
-              showBanner(e.message, 'error');
-              btn.disabled = false;
-            }
-          };
+            btn.textContent = 'Umschaltung läuft …';
+            setTimeout(loadStatus, 2500);
+          } else {
+            btn.disabled = false;
+            btn.textContent = m.networkOnly ? 'Fernseher-Ausgabe aktivieren' : 'Auf „Nur Netzwerk“ umschalten';
+            btn.onclick = async () => {
+              btn.disabled = true;
+              btn.textContent = 'Umschaltung läuft …';
+              try {
+                const target = m.networkOnly ? 'tv' : 'network-only';
+                const res = await api('/api/mode', 'POST', { mode: target });
+                showBanner(res.message || 'Betriebsart umgestellt.', 'ok');
+                setTimeout(loadStatus, 2500);
+              } catch (e) {
+                showBanner(e.message, 'error');
+                btn.disabled = false;
+                btn.textContent = m.networkOnly ? 'Fernseher-Ausgabe aktivieren' : 'Auf „Nur Netzwerk“ umschalten';
+              }
+            };
+          }
         }
       }).catch(() => {});
       const fmtIso = (iso) => {
@@ -1586,6 +1595,7 @@
             aktualisiert: 'signiert geprüft',
             keine_neuigkeiten: 'nicht signiert bestätigt (404)',
             uebersprungen_tageslimit: 'signiert geprüft (heute)',
+            wird_wiederholt: 'wird in Kürze wiederholt',
             nicht_eingerichtet: 'nicht eingerichtet',
             fehler: 'Prüfung fehlgeschlagen',
           };
@@ -1600,6 +1610,10 @@
         if (u.available) {
           const warn = u.checkState === 'error' ? ` (Letzte Online-Prüfung fehlgeschlagen seit ${fmtIso(u.failedSince || u.lastCheck)})` : '';
           el.textContent = `Neue Software ${u.latestVersion} (installiert: ${u.currentVersion}, freier Platz: ${u.freeSlot || '–'}) – Installation nur nach Bestätigung am Fernseher.${warn}`;
+          el.style.color = '';
+        } else if (u.checkState === 'pending') {
+          const hint = u.checkHint || 'Neue Daten werden gerade verteilt – Prüfung wird automatisch wiederholt.';
+          el.textContent = `Software ${u.currentVersion || '–'} (Slot: ${u.activeSlot || 'ram'}): ${hint}`;
           el.style.color = '';
         } else if (u.checkState === 'ok') {
           el.textContent = `Software ${u.currentVersion || '–'} ist auf dem aktuellen Stand (signiert geprüft${u.lastSuccess ? ' am ' + fmtIso(u.lastSuccess) : ''}, Slot: ${u.activeSlot || 'ram'}).`;
@@ -1623,7 +1637,9 @@
           syncBtn.disabled = true;
           try {
             const r = await api('/api/daten/sync', 'POST', {});
-            if (r.ok && r.status?.verified) {
+            if (r.ok && r.status?.lastResult === 'wird_wiederholt') {
+              showBanner('Online-Daten werden gerade verteilt – Prüfung wird automatisch wiederholt.', 'ok');
+            } else if (r.ok && r.status?.verified) {
               showBanner('Online-Prüfung erfolgreich (signiert bestätigt).', 'ok');
             } else if (r.ok && r.status?.lastResult === 'keine_neuigkeiten') {
               showBanner('Keine signierte Datenquelle erreichbar (404) – Stand nicht online bestätigt.', 'warn');

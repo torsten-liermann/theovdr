@@ -273,13 +273,45 @@ while [ "$STOP" = "0" ]; do
         continue
     fi
     if [ -f /run/vdr.restart_requested ]; then
+        req_reason=$(cat /run/vdr.restart_requested 2>/dev/null || :)
         rm -f /run/vdr.restart_requested
         w_rst=0
         while [ -f /run/vdr.resetting ] && [ "$w_rst" -lt 120 ]; do
             usleep 250000 2>/dev/null || sleep 1
             w_rst=$((w_rst + 1))
         done
-        stamp "Geordneter VDR-Neustart nach Zuruecksetzen (rc=$rc)"
+        if [ "$req_reason" = "mode-switch" ]; then
+            if [ -r /run/avg.network_only ] && [ "$(cat /run/avg.network_only 2>/dev/null)" = "1" ]; then
+                stamp "Moduswechsel -> Nur Netzwerk: stoppe eHD nach VDR-Ende"
+                timeout -k 3 8 "$EHD_CTL_BIN" stop >/run/log/ehd-mode.log 2>&1 || :
+            else
+                has_ehd=0
+                if [ -r /run/mock_ehd.env ]; then
+                    has_ehd=1
+                else
+                    for d in /sys/bus/pci/devices/*; do
+                        [ -r "$d/vendor" ] && [ -r "$d/device" ] || continue
+                        if [ "$(cat "$d/vendor" 2>/dev/null)" = "0x1905" ] && [ "$(cat "$d/device" 2>/dev/null)" = "0x8100" ]; then
+                            has_ehd=1; break
+                        fi
+                    done
+                fi
+                if [ "$has_ehd" = "1" ] && { [ -s "$EHD_FW_PATH" ] || [ -r /run/mock_ehd.env ]; }; then
+                    : >/run/ehd.booting
+                    stamp "Moduswechsel -> Fernseher: starte eHD nach VDR-Ende (FW=$EHD_FW_PATH)"
+                    if timeout -k 3 45 "$EHD_CTL_BIN" boot "$EHD_FW_PATH" >/run/log/ehd-mode.log 2>&1; then
+                        rm -f /run/avg.ehd_absent
+                        stamp "Moduswechsel -> Fernseher: eHD bereit"
+                    else
+                        printf '1\n' >/run/avg.ehd_absent
+                        stamp "Moduswechsel -> Fernseher: eHD-Start fehlgeschlagen (siehe /run/log/ehd-mode.log)"
+                    fi
+                    rm -f /run/ehd.booting
+                fi
+            fi
+            rm -f /run/avg.mode_switching
+        fi
+        stamp "Geordneter VDR-Neustart (${req_reason:-reset}, rc=$rc)"
         sleep 1
         continue
     fi

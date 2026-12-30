@@ -74,6 +74,7 @@ type Server struct {
 	xmltvMu          sync.Mutex
 	xmltvCache       []byte
 	xmltvAt          time.Time
+	modeSwitchMu     sync.Mutex
 }
 
 // New creates a new HTTP Server.

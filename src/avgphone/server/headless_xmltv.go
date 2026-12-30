@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -27,6 +26,7 @@ const xmltvCacheTTL = 60 * time.Second
 type ModeStatus struct {
 	Mode         string `json:"mode"` // "tv" or "network-only"
 	NetworkOnly  bool   `json:"networkOnly"`
+	Switching    bool   `json:"switching"`
 	CardPresent  bool   `json:"cardPresent"`
 	CardActive   bool   `json:"cardActive"`
 	TunerCount   int    `json:"tunerCount"`
@@ -123,13 +123,17 @@ func (s *Server) handleModeGet(w http.ResponseWriter, r *http.Request) {
 	if netOnly {
 		mode = "network-only"
 	}
+	switching := s.isModeSwitchInProgress()
 	hint := ""
-	if !cardPresent && !netOnly {
+	if switching {
+		hint = "Betriebsart wird gerade umgeschaltet – bitte kurz warten."
+	} else if !cardPresent && !netOnly {
 		hint = "Keine HD-Karte erkannt – Netzwerkbetrieb und Web-App laufen automatisch weiter."
 	}
 	writeJSON(w, http.StatusOK, ModeStatus{
 		Mode:        mode,
 		NetworkOnly: netOnly,
+		Switching:   switching,
 		CardPresent: cardPresent,
 		CardActive:  cardActive,
 		TunerCount:  s.countDetectedTuners(r.Context()),
@@ -137,6 +141,19 @@ func (s *Server) handleModeGet(w http.ResponseWriter, r *http.Request) {
 		XMLTVPath:   "/epg.xml",
 		SwitchHint:  hint,
 	})
+}
+
+func (s *Server) isModeSwitchInProgress() bool {
+	if s.cfg.ModeFile != "" {
+		return false
+	}
+	if _, err := os.Stat("/run/avg.mode_switching"); err == nil {
+		return true
+	}
+	if _, err := os.Stat("/run/ehd.booting"); err == nil {
+		return true
+	}
+	return false
 }
 
 func (s *Server) handleModeSet(w http.ResponseWriter, r *http.Request) {
@@ -170,6 +187,14 @@ func (s *Server) handleModeSet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	s.modeSwitchMu.Lock()
+	defer s.modeSwitchMu.Unlock()
+
+	if s.isModeSwitchInProgress() {
+		writeErr(w, http.StatusConflict, "Ein Moduswechsel läuft bereits – bitte kurz warten")
+		return
+	}
+
 	persistPath, runtimeFlag := s.modeConfigPaths()
 	if err := writeAtomicModeFile(persistPath, mode+"\n"); err != nil {
 		writeErr(w, http.StatusInternalServerError, "Modus konnte nicht gespeichert werden: "+err.Error())
@@ -181,21 +206,19 @@ func (s *Server) handleModeSet(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = writeAtomicModeFile(runtimeFlag, flagVal)
 
-	// In production (not unit tests with custom ModeFile), trigger clean eHD & VDR reload
+	// Single Card Owner: avgphone NEVER invokes ehd-ctl while VDR is running.
+	// Signal vdr-run to stop VDR cleanly first; vdr-run stops/boots the eHD only
+	// strictly between VDR exit and VDR restart.
 	if s.cfg.ModeFile == "" {
-		go func(netOnly bool) {
-			if netOnly {
-				_ = exec.Command("/usr/bin/ehd-ctl", "stop").Run()
-			} else if detectEhdCardPresent() && fileExists("/fw/karte.bin") {
-				_ = exec.Command("/usr/bin/ehd-ctl", "boot", "/fw/karte.bin").Run()
-			}
-			_ = os.WriteFile("/run/vdr.restart_requested", []byte("mode-switch\n"), 0o644)
+		_ = writeAtomicModeFile("/run/avg.mode_switching", mode+"\n")
+		_ = writeAtomicModeFile("/run/vdr.restart_requested", "mode-switch\n")
+		go func() {
 			if raw, err := os.ReadFile("/run/vdr/vdr.pid"); err == nil {
 				if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 1 {
 					_ = syscall.Kill(pid, syscall.SIGTERM)
 				}
 			}
-		}(mode == "network-only")
+		}()
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

@@ -1,0 +1,697 @@
+diff -ruN a/HdCommChannel.c b/HdCommChannel.c
+--- a/HdCommChannel.c	2026-12-29 17:29:20.751005079 +0100
++++ b/HdCommChannel.c	2026-12-29 17:29:20.783005037 +0100
+@@ -11,6 +11,7 @@
+ #include "HdOsd.h"
+ #include "HdOsdProvider.h"
+ #include "hdshm_fb.h"
++#include "hdshm_edid.h"
+ 
+ #include <atomic>
+ #include <cstring>
+@@ -37,6 +38,13 @@
+ 
+         static pthread_rwlock_t g_shmRwLock = PTHREAD_RWLOCK_INITIALIZER;
+         static std::atomic<int> g_cardState(CARD_HEALTHY);
++        static pthread_mutex_t g_edidMutex = PTHREAD_MUTEX_INITIALIZER;
++        static struct ehd_edid_info g_edidInfo = {0, 0, 0, EHD_CARD_SUPPORTED_MODES, EHD_CARD_SUPPORTED_MODES, "", "", {0}, 0};
++        static bool g_edidLoaded = false;
++        static std::atomic<int> g_activeOutW(1280);
++        static std::atomic<int> g_activeOutH(720);
++        static std::atomic<int> g_activeOutFps(50);
++        static std::atomic<int> g_activeOutInt(0);
+         static std::atomic<bool> g_shuttingDown(false);
+         static std::atomic<bool> g_paused(false);
+         static std::atomic<bool> g_stillPicture(false);
+@@ -641,33 +649,113 @@
+             }
+         }
+ 
+-        void SetVideomode(int HDaspect)
++        void RefreshEdid(bool forceHw) NO_THROW
+         {
+-            if (IsShuttingDown() || GetCardState() == CARD_RECOVERING) return;
++            struct ehd_edid_info tmp;
++            memset(&tmp, 0, sizeof(tmp));
++            tmp.card_modes = EHD_CARD_SUPPORTED_MODES;
++            tmp.usable_modes = EHD_CARD_SUPPORTED_MODES;
++            bool ok = false;
++            if (!forceHw && ehd_edid_read_cache(EHD_EDID_CACHE_PATH, &tmp) == 0) {
++                ok = true;
++            } else if (GetCardState() != CARD_RECOVERING && GetCardState() != CARD_ATTACHING) {
++                if (ehd_edid_read_bar1(&tmp) == 0) {
++                    (void)ehd_edid_write_cache(EHD_EDID_CACHE_PATH, &tmp);
++                    ok = true;
++                }
++            }
++            pthread_mutex_lock(&g_edidMutex);
++            if (ok || !g_edidLoaded) {
++                g_edidInfo = tmp;
++                g_edidLoaded = true;
++            }
++            pthread_mutex_unlock(&g_edidMutex);
++        }
++
++        void GetEdidSummary(int &edidOkOut, int &hpdOut, uint32_t &tvMaskOut,
++                            uint32_t &cardMaskOut, uint32_t &usableMaskOut,
++                            char *monitorBuf, size_t monitorSz) NO_THROW
++        {
++            pthread_mutex_lock(&g_edidMutex);
++            bool needLoad = !g_edidLoaded;
++            pthread_mutex_unlock(&g_edidMutex);
++            if (needLoad)
++                RefreshEdid(false);
++            pthread_mutex_lock(&g_edidMutex);
++            edidOkOut = g_edidInfo.edid_ok;
++            hpdOut = g_edidInfo.hpd;
++            tvMaskOut = g_edidInfo.tv_modes;
++            cardMaskOut = g_edidInfo.card_modes ? g_edidInfo.card_modes : EHD_CARD_SUPPORTED_MODES;
++            usableMaskOut = g_edidInfo.usable_modes ? g_edidInfo.usable_modes : EHD_CARD_SUPPORTED_MODES;
++            if (monitorBuf && monitorSz > 0) {
++                if (g_edidInfo.manufacturer[0] && g_edidInfo.monitor_name[0])
++                    snprintf(monitorBuf, monitorSz, "%s %s", g_edidInfo.manufacturer, g_edidInfo.monitor_name);
++                else if (g_edidInfo.monitor_name[0])
++                    snprintf(monitorBuf, monitorSz, "%s", g_edidInfo.monitor_name);
++                else if (g_edidInfo.manufacturer[0])
++                    snprintf(monitorBuf, monitorSz, "%s", g_edidInfo.manufacturer);
++                else
++                    monitorBuf[0] = '\0';
++            }
++            pthread_mutex_unlock(&g_edidMutex);
++        }
++
++        void GetActiveOutputMode(int &widthOut, int &heightOut, int &fpsOut, int &interlaceOut) NO_THROW
++        {
++            widthOut = g_activeOutW.load(std::memory_order_acquire);
++            heightOut = g_activeOutH.load(std::memory_order_acquire);
++            fpsOut = g_activeOutFps.load(std::memory_order_acquire);
++            interlaceOut = g_activeOutInt.load(std::memory_order_acquire);
++        }
++
++        bool ApplyOutputMode(int w, int h, int fps, int il, int HDaspect)
++        {
++            if (IsShuttingDown() || GetCardState() == CARD_RECOVERING) return false;
++            /* Clamp strictly to real modes supported by unaltered karte.bin:
++             * 1080 is always interlaced (hdctrld has #if 0 on 1080p); 720 is always progressive. */
++            if (h >= 1000) {
++                w = 1920; h = 1080; il = 1;
++                fps = (fps == 60) ? 60 : 50;
++            } else if (h >= 600) {
++                w = 1280; h = 720; il = 0;
++                fps = (fps == 60) ? 60 : 50;
++            } else {
++                w = 720; h = 576;
++                il = il ? 1 : 0;
++                fps = 50;
++            }
++
++            int prevW = 0, prevH = 0, prevFps = 50, prevIl = 0;
++            int64_t tStart = mono_ms();
+             bool modeDirty = false;
+             {
+                 ShmReadGuard guard;
+-                if (!hda) return;
++                if (!hda) return false;
++                prevW = hda->video_mode.width;
++                prevH = hda->video_mode.height;
++                prevFps = hda->video_mode.framerate;
++                prevIl = hda->video_mode.interlace;
++
+                 int wantOutD = (RBSetup.HDdmode == HD_DMODE_DVI) ? HD_VM_OUTD_DVI : HD_VM_OUTD_HDMI;
+                 int wantOutDA = (RBSetup.ac3 == 1) ? HD_VM_OUTDA_AC3 : HD_VM_OUTDA_PCM;
+-                int wantOutA =
+-                    (RBSetup.HDamode == HD_AMODE_YUV) ? HD_VM_OUTA_YUV :
+-                    (RBSetup.HDamode == HD_AMODE_YC)  ? HD_VM_OUTA_YC  :
+-                    (RBSetup.HDamode == HD_AMODE_RGB) ? HD_VM_OUTA_RGB :
+-                    (RBSetup.HDamode == HD_AMODE_OFF) ? HD_VM_OUTA_OFF : HD_VM_OUTA_AUTO;
+-                if (RBSetup.HDaport == HD_APORT_MDIN)          wantOutA |= HD_VM_OUTA_PORT_MDIN;
+-                else if (RBSetup.HDaport == HD_APORT_SCART)    wantOutA |= HD_VM_OUTA_PORT_SCART;
+-                else if (RBSetup.HDaport == HD_APORT_SCART_V0) wantOutA |= HD_VM_OUTA_PORT_SCART_V0;
+-                else if (RBSetup.HDaport == HD_APORT_SCART_V1) wantOutA |= HD_VM_OUTA_PORT_SCART_V1;
+-
+-                int w = 720, h = 576, il = (RBSetup.HDintProg == 1) ? 1 : 0;
+-                if (RBSetup.HDresolution == HD_VM_RESOLUTION_1080) { w = 1920; h = 1080; }
+-                else if (RBSetup.HDresolution == HD_VM_RESOLUTION_720) { w = 1280; h = 720; il = 0; }
+-                else if (RBSetup.HDresolution == HD_VM_RESOLUTION_480) { w = 720; h = 480; }
+-                int wantFps = (RBSetup.HDnorm == HD_VM_NORM_60HZ) ? 60 : 50;
+-                int wantNorm = (RBSetup.HDresolution == 4 || RBSetup.HDnorm == 2) ? 1 : 0;
+-                int wantDeint = RBSetup.HDdeint;
+-                int wantAuto = RBSetup.HDauto_format;
++                int wantOutA = HD_VM_OUTA_OFF;
++                if (RBSetup.HDamode == HD_AMODE_YUV)      wantOutA = HD_VM_OUTA_YUV;
++                else if (RBSetup.HDamode == HD_AMODE_YC)  wantOutA = HD_VM_OUTA_YC;
++                else if (RBSetup.HDamode == HD_AMODE_RGB) wantOutA = HD_VM_OUTA_RGB;
++                else if (RBSetup.HDamode == HD_AMODE_OFF) wantOutA = HD_VM_OUTA_OFF;
++                else                                      wantOutA = HD_VM_OUTA_OFF;
++                if (wantOutA != HD_VM_OUTA_OFF) {
++                    if (RBSetup.HDaport == HD_APORT_MDIN)          wantOutA |= HD_VM_OUTA_PORT_MDIN;
++                    else if (RBSetup.HDaport == HD_APORT_SCART)    wantOutA |= HD_VM_OUTA_PORT_SCART;
++                    else if (RBSetup.HDaport == HD_APORT_SCART_V0) wantOutA |= HD_VM_OUTA_PORT_SCART_V0;
++                    else if (RBSetup.HDaport == HD_APORT_SCART_V1) wantOutA |= HD_VM_OUTA_PORT_SCART_V1;
++                }
++
++                /* Never set norm=1 (causes unsafe DSPC_SET_VOP inside hdplayer)
++                 * and never set hdctrld auto_format=1 (forces 576i without EDID/hysteresis). */
++                int wantNorm = 0;
++                int wantDeint = (RBSetup.HDdeint == HD_VM_DEINT_OFF) ? HD_VM_DEINT_OFF : HD_VM_DEINT_AUTO;
++                int wantAuto = HD_VM_AUTO_OFF;
+ 
+                 modeDirty =
+                     (hda->video_mode.outputd != wantOutD) ||
+@@ -676,7 +764,7 @@
+                     (hda->video_mode.width != w) ||
+                     (hda->video_mode.height != h) ||
+                     (hda->video_mode.interlace != il) ||
+-                    (hda->video_mode.framerate != wantFps) ||
++                    (hda->video_mode.framerate != fps) ||
+                     (hda->video_mode.norm != wantNorm) ||
+                     (hda->video_mode.deinterlacer != wantDeint) ||
+                     (hda->video_mode.auto_format != wantAuto);
+@@ -688,7 +776,7 @@
+                     hda->video_mode.width = w;
+                     hda->video_mode.height = h;
+                     hda->video_mode.interlace = il;
+-                    hda->video_mode.framerate = wantFps;
++                    hda->video_mode.framerate = fps;
+                     hda->video_mode.norm = wantNorm;
+                     hda->video_mode.deinterlacer = wantDeint;
+                     hda->video_mode.auto_format = wantAuto;
+@@ -697,12 +785,14 @@
+                     (void)hda->video_mode.changed;
+                 }
+             }
++            g_activeOutW.store(w, std::memory_order_release);
++            g_activeOutH.store(h, std::memory_order_release);
++            g_activeOutFps.store(fps, std::memory_order_release);
++            g_activeOutInt.store(il, std::memory_order_release);
++
+             if (modeDirty && !IsShuttingDown()) {
+-                /* hdctrld kills and restarts hdplayer asynchronously on video_mode.changed++.
+-                 * Wait briefly to see if hdplayer stops; if so, hold CARD_RECOVERING until
+-                 * the restarted player and its fresh HDCH_STREAM1 are ready, then re-arm SPS. */
+                 bool sawStop = false;
+-                int64_t stopDeadline = mono_ms() + 500;
++                int64_t stopDeadline = mono_ms() + 600;
+                 while (!IsShuttingDown() && mono_ms() < stopDeadline) {
+                     {
+                         ShmTryReadGuard guard;
+@@ -715,7 +805,6 @@
+                 }
+                 if (sawStop && !IsShuttingDown()) {
+                     int prevSt = g_cardState.exchange(CARD_RECOVERING, std::memory_order_acq_rel);
+-                    isyslog_rb("SetVideomode: hdctrld startet Player neu -> warte auf stabile Kanaele\n");
+                     int64_t upDeadline = mono_ms() + 4500;
+                     bool upOk = false;
+                     while (!IsShuttingDown() && mono_ms() < upDeadline) {
+@@ -744,13 +833,59 @@
+                             if (newStream) hd_channel_close(newStream);
+                             if (newOsd) hd_channel_close(newOsd);
+                         }
++                        {
++                            ShmReadGuard guard;
++                            if (hda) {
++                                hda->osd_dont_touch = 0;
++                                hda->osd_hidden = 0;
++                                hda->plane[2].enable = 1;
++                                hda->plane[2].alpha = 255;
++                                hda->plane[2].osd_scale = RBSetup.HDfb_dbd ? HD_VM_SCALE_FB_DBD : HD_VM_SCALE_FB_FIT;
++                                hda->plane[2].ws = RBSetup.HDfb_dbd ? -1 : 0;
++                                hda->plane[2].hs = 0;
++                                __sync_synchronize();
++                                hda->plane[2].changed = hda->plane[2].changed + 1;
++                            }
++                        }
+                         NotifyVideoSyncReset();
+                     }
+                     g_cardState.store((prevSt == CARD_FAILED) ? CARD_FAILED : CARD_HEALTHY,
+                                       std::memory_order_release);
++                    isyslog_rb("SetVideomode: %dx%d%c%d -> %dx%d%c%d (Schwarzphase %lld ms, upOk=%d)\n",
++                               prevW, prevH, prevIl ? 'i' : 'p', prevFps,
++                               w, h, il ? 'i' : 'p', fps,
++                               (long long)(mono_ms() - tStart), upOk ? 1 : 0);
+                 }
+             }
+             SetAspect(HDaspect, true);
++            return modeDirty;
++        }
++
++        void SetVideomode(int HDaspect)
++        {
++            if (IsShuttingDown() || GetCardState() == CARD_RECOVERING) return;
++            if (RBSetup.HDauto_format == HD_VM_AUTO_ON) {
++                int edidOk = 0, hpd = 0;
++                uint32_t tvM = 0, cardM = 0, useM = 0;
++                GetEdidSummary(edidOk, hpd, tvM, cardM, useM, NULL, 0);
++                int w = g_activeOutW.load(std::memory_order_acquire);
++                int h = g_activeOutH.load(std::memory_order_acquire);
++                int fps = 50;
++                int il = (h >= 1000) ? 1 : 0;
++                if (w <= 0 || h <= 0) {
++                    if (useM & EHD_MODE_720P50) { w = 1280; h = 720; il = 0; }
++                    else if (useM & EHD_MODE_1080I50) { w = 1920; h = 1080; il = 1; }
++                    else { w = 1280; h = 720; il = 0; }
++                }
++                (void)ApplyOutputMode(w, h, fps, il, HDaspect);
++                return;
++            }
++            int w = 720, h = 576, il = (RBSetup.HDintProg == 1) ? 1 : 0;
++            if (RBSetup.HDresolution == HD_VM_RESOLUTION_1080) { w = 1920; h = 1080; il = 1; }
++            else if (RBSetup.HDresolution == HD_VM_RESOLUTION_720) { w = 1280; h = 720; il = 0; }
++            else if (RBSetup.HDresolution == HD_VM_RESOLUTION_480) { w = 720; h = 480; }
++            int wantFps = (RBSetup.HDnorm == HD_VM_NORM_60HZ) ? 60 : 50;
++            (void)ApplyOutputMode(w, h, wantFps, il, HDaspect);
+         }
+ 
+         /* ---- Watchdog & 3-stage recovery (ZERO locks held across waits or PCI/SHM I/O) ---- */
+@@ -1607,6 +1742,16 @@
+             if (rc == 0) {
+                 chStream1.Open(HDCH_STREAM1, 2000);
+                 chOsd.Open(HDCH_OSD, 2000);
++                {
++                    ShmReadGuard guard;
++                    if (hda && hda->video_mode.width > 0 && hda->video_mode.height > 0) {
++                        g_activeOutW.store(hda->video_mode.width, std::memory_order_release);
++                        g_activeOutH.store(hda->video_mode.height, std::memory_order_release);
++                        g_activeOutFps.store(hda->video_mode.framerate > 0 ? hda->video_mode.framerate : 50, std::memory_order_release);
++                        g_activeOutInt.store(hda->video_mode.interlace, std::memory_order_release);
++                    }
++                }
++                RefreshEdid(false);
+             }
+             return rc;
+         }
+diff -ruN a/HdCommChannel.h b/HdCommChannel.h
+--- a/HdCommChannel.h	2026-12-29 17:29:20.747005084 +0100
++++ b/HdCommChannel.h	2026-12-29 17:29:20.787005032 +0100
+@@ -6,6 +6,8 @@
+ #ifndef HD_COMM_CHANNEL_H_INCLUDED
+ #define HD_COMM_CHANNEL_H_INCLUDED
+ 
++#include <stdint.h>
++#include <stddef.h>
+ #include "Mutex.h"
+ #include "Reel.h"
+ #include "BspCommChannel.h"
+@@ -117,6 +119,12 @@
+ 
+         void SetAspect(int HDaspect = -1, bool force = false);
+         void SetVideomode(int HDaspect = -1);
++        bool ApplyOutputMode(int width, int height, int fps, int interlace, int HDaspect = -1);
++        void GetActiveOutputMode(int &widthOut, int &heightOut, int &fpsOut, int &interlaceOut) NO_THROW;
++        void RefreshEdid(bool forceHw = false) NO_THROW;
++        void GetEdidSummary(int &edidOkOut, int &hpdOut, uint32_t &tvMaskOut,
++                            uint32_t &cardMaskOut, uint32_t &usableMaskOut,
++                            char *monitorBuf, size_t monitorSz) NO_THROW;
+         void SetPicture(ReelBoxSetup *rb, bool force = false);
+         void SetHWControl(ReelBoxSetup *rb);
+         void SetVolume(int volume);
+diff -ruN a/hdshmlib.c b/hdshmlib.c
+--- a/hdshmlib.c	2026-12-29 17:29:20.711005131 +0100
++++ b/hdshmlib.c	2026-12-29 17:29:20.787005032 +0100
+@@ -1 +1,2 @@
+ #include "hdshmlib_pci.c"
++#include "hdshm_edid.c"
+diff -ruN a/reelbox.c b/reelbox.c
+--- a/reelbox.c	2026-12-29 17:29:20.739005094 +0100
++++ b/reelbox.c	2026-12-29 17:29:20.787005032 +0100
+@@ -31,6 +31,7 @@
+ #include "fs453settings.h"
+ #include "hdshm_fb.h"
+ #include "ReelBoxMenu.h"
++#include "hdshm_edid.h"
+ #include "config.h"
+ #include "VdrXineMpIf.h"
+ #include "fs453settings.h"
+@@ -56,6 +57,7 @@
+ 
+ namespace Reel
+ {
++    static bool hasExplicitAutoFormat_ = false;
+ 
+     extern int lastThumbWidth[2];
+     extern int lastThumbHeight[2];
+@@ -86,9 +88,9 @@
+         } else {
+            RBSetup.brightness = fs453_defaultval_tab0_HD;
+            RBSetup.contrast   = fs453_defaultval_tab1_HD;
+-           RBSetup.colour     = fs453_defaultval_tab2_HD;
++           RBSetup.colour     = fs453_defaultval_tab4_HD;
+            RBSetup.sharpness  = fs453_defaultval_tab3_HD;
+-           RBSetup.gamma      = fs453_defaultval_tab4_HD;
++           RBSetup.gamma      = fs453_defaultval_tab2_HD;
+            RBSetup.flicker    = fs453_defaultval_tab5_HD;
+         }
+ 
+@@ -110,7 +112,7 @@
+         RBSetup.HDintProg       = 1; // interlaced
+         RBSetup.HDdisplay_type  = 1; // 16:9
+         RBSetup.HDdeint  = HD_VM_DEINT_AUTO;
+-        RBSetup.HDauto_format = HD_VM_AUTO_OFF;
++        RBSetup.HDauto_format = HD_VM_AUTO_ON;
+         RBSetup.HDoverscan      = 0;
+         RBSetup.audio_over_hdmi = 1;
+         RBSetup.audio_over_hd   = 1;
+@@ -450,6 +452,47 @@
+ 
+             return true;
+         }
++        else if (strcmp(Id, "SetVideoMode") == 0 && Data)
++        {
++            hasExplicitAutoFormat_ = true;
++            const char *m = (const char *)Data;
++            if (strcasecmp(m, "auto") == 0) {
++                RBSetup.HDauto_format = HD_VM_AUTO_ON;
++                RBSetup.HDresolution = HD_VM_RESOLUTION_1080;
++                RBSetup.HDintProg = 1;
++                RBSetup.HDnorm = HD_VM_NORM_50HZ;
++                HdCommChannel::SetVideomode();
++                return true;
++            } else if (strcasecmp(m, "1080i50") == 0) {
++                RBSetup.HDauto_format = HD_VM_AUTO_OFF;
++                RBSetup.HDresolution = HD_VM_RESOLUTION_1080;
++                RBSetup.HDintProg = 1;
++                RBSetup.HDnorm = HD_VM_NORM_50HZ;
++                HdCommChannel::SetVideomode();
++                return true;
++            } else if (strcasecmp(m, "1080i60") == 0) {
++                RBSetup.HDauto_format = HD_VM_AUTO_OFF;
++                RBSetup.HDresolution = HD_VM_RESOLUTION_1080;
++                RBSetup.HDintProg = 1;
++                RBSetup.HDnorm = HD_VM_NORM_60HZ;
++                HdCommChannel::SetVideomode();
++                return true;
++            } else if (strcasecmp(m, "720p50") == 0) {
++                RBSetup.HDauto_format = HD_VM_AUTO_OFF;
++                RBSetup.HDresolution = HD_VM_RESOLUTION_720;
++                RBSetup.HDintProg = 0;
++                RBSetup.HDnorm = HD_VM_NORM_50HZ;
++                HdCommChannel::SetVideomode();
++                return true;
++            } else if (strcasecmp(m, "576p50") == 0) {
++                RBSetup.HDauto_format = HD_VM_AUTO_OFF;
++                RBSetup.HDresolution = HD_VM_RESOLUTION_576;
++                RBSetup.HDintProg = 0;
++                RBSetup.HDnorm = HD_VM_NORM_50HZ;
++                HdCommChannel::SetVideomode();
++                return true;
++            }
++        }
+         return false;
+     }
+ 
+@@ -483,13 +526,13 @@
+         else if (!strcasecmp(Name, "HDAPort"))      RBSetup.HDaport   = atoi(Value);
+         else if (!strcasecmp(Name, "HDDisplayType"))RBSetup.HDdisplay_type = atoi(Value);
+         else if (!strcasecmp(Name, "HDAspect"))     RBSetup.HDaspect     = atoi(Value);
+-        else if (!strcasecmp(Name, "HDResolution")) RBSetup.HDresolution = atoi(Value);
++        else if (!strcasecmp(Name, "HDResolution")) { RBSetup.HDresolution = atoi(Value); if (!hasExplicitAutoFormat_) RBSetup.HDauto_format = HD_VM_AUTO_OFF; }
+         else if (!strcasecmp(Name, "HDintProg"))    RBSetup.HDintProg    = atoi(Value);
+         else if (!strcasecmp(Name, "HDnorm"))       RBSetup.HDnorm       = atoi(Value);
+         else if (!strcasecmp(Name, "TRCLosd"))      RBSetup.TRCLosd      = atoi(Value);
+         else if (!strcasecmp(Name, "HDfb"))         RBSetup.HDfb_dbd     = atoi(Value);
+         else if (!strcasecmp(Name, "HDdeint"))      RBSetup.HDdeint     = atoi(Value);
+-        else if (!strcasecmp(Name, "HDauto_format"))RBSetup.HDauto_format = atoi(Value);
++        else if (!strcasecmp(Name, "HDauto_format")) { hasExplicitAutoFormat_ = true; RBSetup.HDauto_format = atoi(Value); }
+         else if (!strcasecmp(Name, "HDswitch_voltage")) RBSetup.HDswitch_voltage = atoi(Value);
+         else if (!strcasecmp(Name, "HDoutput"))     RBSetup.HDoutput     = atoi(Value);
+         else if (!strcasecmp(Name, "HDoverscan"))   RBSetup.HDoverscan   = atoi(Value);
+@@ -520,6 +563,53 @@
+                 Reel::Bsp::BspCommChannel::SetVideomode();
+             return cString("video settings updated");
+         }
++        if (strcasecmp(Command, "EDID") == 0)
++        {
++            HdCommChannel::RefreshEdid(true);
++            int edidOk = 0, hpd = 0;
++            uint32_t tvM = 0, cardM = 0, useM = 0;
++            char mon[48] = {0}, tvS[128] = {0}, cardS[128] = {0}, useS[128] = {0};
++            HdCommChannel::GetEdidSummary(edidOk, hpd, tvM, cardM, useM, mon, sizeof(mon));
++            ehd_edid_format_modes(tvM, tvS, sizeof(tvS));
++            ehd_edid_format_modes(cardM, cardS, sizeof(cardS));
++            ehd_edid_format_modes(useM, useS, sizeof(useS));
++            return cString::sprintf("edid_ok=%d hpd=%d monitor=%s tv=%s card=%s usable=%s",
++                                    edidOk, hpd, mon[0] ? mon : "-", tvS, cardS, useS);
++        }
++        if (strcasecmp(Command, "MODE") == 0)
++        {
++            int aw = 0, ah = 0, afps = 50, ail = 0, sw = 0, sh = 0;
++            HdCommChannel::GetActiveOutputMode(aw, ah, afps, ail);
++            {
++                HdCommChannel::ShmTryReadGuard guard;
++                if (guard.Locked() && HdCommChannel::hda) {
++                    sw = HdCommChannel::hda->player_status[0].w;
++                    sh = HdCommChannel::hda->player_status[0].h;
++                }
++            }
++            int edidOk = 0, hpd = 0;
++            uint32_t tvM = 0, cardM = 0, useM = 0;
++            char mon[48] = {0}, useS[128] = {0};
++            HdCommChannel::GetEdidSummary(edidOk, hpd, tvM, cardM, useM, mon, sizeof(mon));
++            ehd_edid_format_modes(useM, useS, sizeof(useS));
++            const char *cfg = (RBSetup.HDauto_format == HD_VM_AUTO_ON) ? "auto"
++                            : (RBSetup.HDresolution == HD_VM_RESOLUTION_1080) ? (RBSetup.HDnorm == HD_VM_NORM_60HZ ? "1080i60" : "1080i50")
++                            : (RBSetup.HDresolution == HD_VM_RESOLUTION_720) ? "720p50"
++                            : "576p50";
++            return cString::sprintf("config=%s active=%dx%d%c%d source=%dx%d edid_ok=%d monitor=%s usable=%s",
++                                    cfg, aw, ah, ail ? 'i' : 'p', afps, sw, sh, edidOk,
++                                    mon[0] ? mon : "-", useS);
++        }
++        if (strcasecmp(Command, "SETMODE") == 0)
++        {
++            const char *opt = (Option && *Option) ? Option : "";
++            while (*opt == ' ' || *opt == '\t') opt++;
++            if (!*opt || !Service("SetVideoMode", (void *)opt)) {
++                ReplyCode = 501;
++                return cString("usage: SETMODE <auto|720p50|1080i50|1080i60|576p50>");
++            }
++            return cString::sprintf("mode set to %s", opt);
++        }
+         if (strcasecmp(Command, "STATUS") == 0)
+         {
+             int st = 0;
+diff -ruN a/ReelBoxDevice.c b/ReelBoxDevice.c
+--- a/ReelBoxDevice.c	2026-12-29 17:29:20.759005069 +0100
++++ b/ReelBoxDevice.c	2026-12-29 17:29:20.787005032 +0100
+@@ -420,6 +420,11 @@
+     ReelBoxDevice::ReelBoxDevice()
+     :   playVideoPid_(0), playAudioPid_(0),
+         scrambledVideoPid_(0), scrambledVideoLogged_(false),
++        hevcVideoPid_(0), hevcVideoLogged_(false),
++        liveChannelIsHevc_(false), hevcNoticePending_(false),
++        autoSwitchPending_(true),
++        autoCandW_(0), autoCandH_(0), autoCandFps_(0), autoCandIl_(0),
++        autoCandSinceMs_(0), autoLastSwitchMs_(0),
+         tsMode_(false), tsStageGen_(0),
+         liveRunning_(false), liveStop_(false), liveNeedClear_(false), liveFlushNow_(false),
+         lastOverflowClearMs_(0),
+@@ -873,9 +878,9 @@
+ 	  } else {
+             RBSetup.brightness = fs453_defaultval_tab0_HD;
+             RBSetup.contrast   = fs453_defaultval_tab1_HD;
+-            RBSetup.colour     = fs453_defaultval_tab2_HD;
++            RBSetup.colour     = fs453_defaultval_tab4_HD;
+             RBSetup.sharpness  = fs453_defaultval_tab3_HD;
+-            RBSetup.gamma      = fs453_defaultval_tab4_HD;
++            RBSetup.gamma      = fs453_defaultval_tab2_HD;
+             RBSetup.flicker    = fs453_defaultval_tab5_HD;
+             Reel::HdCommChannel::SetPicture(&RBSetup);
+ 	  }
+@@ -934,16 +939,35 @@
+         int64_t now = rb_mono_ms();
+         if (channelNumber == 0) {
+             ZeroCardPictureSize();
++            liveChannelIsHevc_.store(false, std::memory_order_release);
+             cMutexLock lock(&tsSyncMutex_);
++            hevcVideoLogged_ = false;
++            autoSwitchPending_ = true;
++            autoCandW_ = autoCandH_ = 0;
++            autoCandSinceMs_ = 0;
+             BeginSwitchTraceLocked(0, "", now);
+         } else {
+             std::string name;
++            int vtype = 0;
+             {
+                 LOCK_CHANNELS_READ;
+-                if (const cChannel *ch = Channels->GetByNumber(channelNumber))
++                if (const cChannel *ch = Channels->GetByNumber(channelNumber)) {
+                     name = ch->Name() ? ch->Name() : "";
++                    vtype = ch->Vtype();
++                }
++            }
++            bool isHevc = (vtype == 0x24);
++            liveChannelIsHevc_.store(isHevc, std::memory_order_release);
++            if (isHevc) {
++                hevcNoticePending_.store(true, std::memory_order_release);
++                isyslog_rb("Kanal %d (%s): HEVC/H.265 (Streamtyp 36) - von HD-Karte nicht unterstuetzt, Watchdog bleibt inaktiv\n",
++                           channelNumber, name.c_str());
+             }
+             cMutexLock lock(&tsSyncMutex_);
++            hevcVideoLogged_ = isHevc;
++            autoSwitchPending_ = !isHevc;
++            autoCandW_ = autoCandH_ = 0;
++            autoCandSinceMs_ = 0;
+             if (!traceActive_)
+                 BeginSwitchTraceLocked(channelNumber, name.c_str(), now);
+             traceChannelNum_ = channelNumber;
+@@ -1377,8 +1401,94 @@
+         return true;
+     }
+ 
++    void ReelBoxDevice::PollAutoResolution()
++    {
++        if (!useHDExtension_ || RBSetup.HDauto_format != HD_VM_AUTO_ON)
++            return;
++        if (!HdCommChannel::IsCardHealthy())
++            return;
++        if (liveChannelIsHevc_.load(std::memory_order_acquire))
++            return;
++
++        int picW = 0, picH = 0, hdp = 0, paused = 0, trick = 0;
++        {
++            HdCommChannel::ShmTryReadGuard guard;
++            if (!guard.Locked() || !HdCommChannel::hda)
++                return;
++            hdp = HdCommChannel::hda->hdp_running;
++            picW = HdCommChannel::hda->player_status[0].w;
++            picH = HdCommChannel::hda->player_status[0].h;
++            paused = HdCommChannel::hda->player[0].pause;
++            trick = HdCommChannel::hda->player[0].trickspeed;
++        }
++        if (hdp != 1 || paused || trick != 0 || picW < 320 || picH < 240)
++            return;
++
++        int edidOk = 0, hpd = 0;
++        uint32_t tvM = 0, cardM = 0, useM = 0;
++        HdCommChannel::GetEdidSummary(edidOk, hpd, tvM, cardM, useM, NULL, 0);
++
++        int tw = 1280, th = 720, tfps = 50, til = 0;
++        if (picH >= 900) {
++            if (useM & 0x02U) { tw = 1920; th = 1080; tfps = 50; til = 1; }
++            else              { tw = 1280; th = 720;  tfps = 50; til = 0; }
++        } else if (picH >= 600) {
++            if (useM & 0x01U) { tw = 1280; th = 720;  tfps = 50; til = 0; }
++            else if (useM & 0x02U) { tw = 1920; th = 1080; tfps = 50; til = 1; }
++        } else {
++            if (useM & 0x01U)      { tw = 1280; th = 720; tfps = 50; til = 0; }
++            else if (useM & 0x10U) { tw = 720;  th = 576; tfps = 50; til = 0; }
++        }
++
++        int aw = 0, ah = 0, afps = 0, ail = 0;
++        HdCommChannel::GetActiveOutputMode(aw, ah, afps, ail);
++        if (aw == tw && ah == th && afps == tfps && ail == til) {
++            cMutexLock lock(&tsSyncMutex_);
++            autoCandW_ = autoCandH_ = 0;
++            autoCandSinceMs_ = 0;
++            autoSwitchPending_ = false;
++            return;
++        }
++
++        int64_t now = rb_mono_ms();
++        bool doSwitch = false;
++        const char *reason = "Formatwechsel";
++        {
++            cMutexLock lock(&tsSyncMutex_);
++            if (now - autoLastSwitchMs_ < 1500)
++                return;
++            if (autoCandW_ != tw || autoCandH_ != th || autoCandFps_ != tfps || autoCandIl_ != til) {
++                autoCandW_ = tw;
++                autoCandH_ = th;
++                autoCandFps_ = tfps;
++                autoCandIl_ = til;
++                autoCandSinceMs_ = now;
++                return;
++            }
++            int64_t holdMs = autoSwitchPending_ ? 400 : 8000;
++            if (now - autoCandSinceMs_ < holdMs)
++                return;
++            doSwitch = true;
++            reason = autoSwitchPending_ ? (Replaying() && !Transferring() ? "Wiedergabe" : "Kanalwechsel") : "Formatwechsel";
++            autoSwitchPending_ = false;
++            autoCandW_ = autoCandH_ = 0;
++            autoCandSinceMs_ = 0;
++            autoLastSwitchMs_ = now;
++        }
++
++        if (doSwitch) {
++            isyslog_rb("Auto-Aufloesung (%s): Quelle %dx%d -> HDMI %dx%d%c%d (EDID ok=%d usable=0x%x)\n",
++                       reason, picW, picH, tw, th, til ? 'i' : 'p', tfps, edidOk, useM);
++            (void)HdCommChannel::ApplyOutputMode(tw, th, tfps, til, -1);
++        }
++    }
++
+     void ReelBoxDevice::PollMainThreadHook()
+     {
++        if (hevcNoticePending_.exchange(false, std::memory_order_acq_rel)) {
++            Skins.QueueMessage(mtInfo, "HEVC/H.265 nicht von HD-Karte unterst\xc3\xbctzt \xe2\x80\x93 nur Heimnetz-Stream");
++        }
++        PollAutoResolution();
+         if (HdCommChannel::IsCardHealthy()) {
+             if (Replaying() && !Transferring()) {
+                 cMutexLock ctrlLock;
+@@ -1775,7 +1885,20 @@
+                if (!Data || length < TS_SIZE) return length;
+ 
+                bool isReplay = useHDExtension_ && Replaying() && !Transferring();
+-               bool isH264 = (PatPmtParser()->Vtype() == 0x1B);
++               int vtype = PatPmtParser()->Vtype();
++               bool isHevc = (vtype == 0x24) || (!isReplay && liveChannelIsHevc_.load(std::memory_order_acquire));
++               if (isHevc) {
++                       int hpid = (length >= TS_SIZE && Data[0] == TS_SYNC_BYTE) ? TsPid(Data) : 0;
++                       cMutexLock lock(&tsSyncMutex_);
++                       if (hevcVideoPid_ != hpid || !hevcVideoLogged_) {
++                               hevcVideoPid_ = hpid;
++                               hevcVideoLogged_ = true;
++                               hevcNoticePending_.store(true, std::memory_order_release);
++                               isyslog_rb("PlayTsVideo: HEVC/H.265 (Streamtyp 36, pid=%d) - verwerfe Videopakete, Watchdog bleibt inaktiv\n", hpid);
++                       }
++                       return length;
++               }
++               bool isH264 = (vtype == 0x1B);
+                if (VideoPlayerHd *vp = dynamic_cast<VideoPlayerHd *>(videoPlayer_))
+                        vp->SetVideoCodecH264(isH264);
+ 
+@@ -2380,6 +2503,15 @@
+ 
+     bool ReelBoxDevice::SetPlayMode(ePlayMode playMode)
+     {
++        {
++            cMutexLock lock(&tsSyncMutex_);
++            autoSwitchPending_ = true;
++            autoCandW_ = autoCandH_ = 0;
++            autoCandSinceMs_ = 0;
++            hevcVideoLogged_ = false;
++        }
++        if (playMode == pmNone)
++            liveChannelIsHevc_.store(false, std::memory_order_release);
+         CHECK_CONCURRENCY;
+         DEBUG_RB_PLAY("playMode=%d\n", playMode);
+         bool ret = true;
+diff -ruN a/ReelBoxDevice.h b/ReelBoxDevice.h
+--- a/ReelBoxDevice.h	2026-12-29 17:29:20.759005069 +0100
++++ b/ReelBoxDevice.h	2026-12-29 17:29:20.787005032 +0100
+@@ -187,6 +187,17 @@
+ 	int playAudioPid_;
+ 	int scrambledVideoPid_;
+ 	bool scrambledVideoLogged_;
++	int hevcVideoPid_;
++	bool hevcVideoLogged_;
++	std::atomic<bool> liveChannelIsHevc_;
++	std::atomic<bool> hevcNoticePending_;
++	bool autoSwitchPending_;
++	int autoCandW_;
++	int autoCandH_;
++	int autoCandFps_;
++	int autoCandIl_;
++	int64_t autoCandSinceMs_;
++	int64_t autoLastSwitchMs_;
+         cTsToPes tsToPesConverter;
+         bool tsMode_;
+         cMutex tsSyncMutex_;
+@@ -252,6 +263,7 @@
+         void ResetVideoSync();
+         void BeginSwitchTraceLocked(int chNum, const char *chName, int64_t nowMs);
+         void CheckSwitchProgressLocked(int64_t nowMs);
++        void PollAutoResolution();
+         void ZeroCardPictureSize();
+         static void *LiveSenderEntry(void *arg);
+         void LiveSenderLoop();

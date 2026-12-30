@@ -4,6 +4,7 @@
 package daten
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -36,6 +37,8 @@ const (
 	MaxLogosIdxBytes = 64 * 1024
 	MaxVersionBytes  = 64 * 1024
 	HTTPTimeout      = 12 * time.Second
+	CacheSkewGrace   = 15 * time.Minute
+	CacheSkewRetry   = 2 * time.Minute
 )
 
 // Config configures the data sync manager.
@@ -77,11 +80,12 @@ type ManifestFile struct {
 }
 
 type checkState struct {
-	LastCheckUnix   int64  `json:"last_check_unix"`
-	LastSuccessUnix int64  `json:"last_success_unix,omitempty"`
-	FailedSinceUnix int64  `json:"failed_since_unix,omitempty"`
-	LastResult      string `json:"last_result"`
-	LastError       string `json:"last_error,omitempty"`
+	LastCheckUnix      int64  `json:"last_check_unix"`
+	LastSuccessUnix    int64  `json:"last_success_unix,omitempty"`
+	FailedSinceUnix    int64  `json:"failed_since_unix,omitempty"`
+	CacheSkewSinceUnix int64  `json:"cache_skew_since_unix,omitempty"`
+	LastResult         string `json:"last_result"`
+	LastError          string `json:"last_error,omitempty"`
 }
 
 // Status is exposed via GET /api/daten and CLI.
@@ -280,7 +284,7 @@ func (m *Manager) refreshLocalStatusLocked() {
 		st.LastResult = cs.LastResult
 		st.LastError = cs.LastError
 		st.Verified = cs.LastSuccessUnix > 0 && cs.FailedSinceUnix == 0 &&
-			(cs.LastResult == "aktualisiert" || cs.LastResult == "uebersprungen_tageslimit")
+			(cs.LastResult == "aktualisiert" || cs.LastResult == "uebersprungen_tageslimit" || cs.LastResult == "wird_wiederholt")
 	}
 	if st.LastResult == "" {
 		st.LastResult = "lokal"
@@ -330,20 +334,31 @@ func (m *Manager) writeCheckState(result, errMsg string) {
 	now := m.nowFn().Unix()
 	prev, hadPrev := m.readCheckState()
 	cs := checkState{
-		LastCheckUnix:   now,
-		LastSuccessUnix: prev.LastSuccessUnix,
-		FailedSinceUnix: prev.FailedSinceUnix,
-		LastResult:      result,
-		LastError:       errMsg,
+		LastCheckUnix:      now,
+		LastSuccessUnix:    prev.LastSuccessUnix,
+		FailedSinceUnix:    prev.FailedSinceUnix,
+		CacheSkewSinceUnix: prev.CacheSkewSinceUnix,
+		LastResult:         result,
+		LastError:          errMsg,
 	}
 	switch result {
 	case "aktualisiert":
 		// Only a cryptographically verified Ed25519 manifest fetch counts as verified success.
 		cs.LastSuccessUnix = now
 		cs.FailedSinceUnix = 0
+		cs.CacheSkewSinceUnix = 0
+	case "wird_wiederholt":
+		// Transient CDN cache skew (e.g. raw.githubusercontent.com ~5 min TTL):
+		// keep previous verified state without raising a TV error; retry automatically later.
+		cs.LastError = ""
+		if cs.CacheSkewSinceUnix <= 0 {
+			cs.CacheSkewSinceUnix = now
+		}
 	case "keine_neuigkeiten":
 		// HTTP 404 is unsigned: never counts as verified success, keep prior timestamps.
+		cs.CacheSkewSinceUnix = 0
 	default:
+		cs.CacheSkewSinceUnix = 0
 		if !hadPrev || cs.FailedSinceUnix <= 0 {
 			cs.FailedSinceUnix = now
 		}
@@ -355,6 +370,31 @@ func (m *Manager) writeCheckState(result, errMsg string) {
 	_ = atomicWriteFile(filepath.Join(m.cfg.RuntimeDir, "last-check.json"), raw, 0o644)
 	if m.cfg.PersistDir != "" && dirWritable(m.cfg.PersistDir) {
 		_ = atomicWriteFile(filepath.Join(m.cfg.PersistDir, "last-check.json"), raw, 0o644)
+	}
+}
+
+func (m *Manager) isCacheSkewWithinGrace() bool {
+	prev, ok := m.readCheckState()
+	if !ok || prev.CacheSkewSinceUnix <= 0 {
+		return true
+	}
+	elapsed := m.nowFn().Unix() - prev.CacheSkewSinceUnix
+	return elapsed >= 0 && elapsed <= int64(CacheSkewGrace.Seconds())
+}
+
+func validatePayloadForRel(rel string, body []byte) error {
+	switch rel {
+	case "anbieter.json":
+		_, _, err := validateAnbieter(body)
+		return err
+	case "reihenfolgen.json":
+		return validateReihenfolgen(body)
+	case "logos/index.json":
+		return validateLogosIndex(body)
+	case "versionen.json":
+		return validateVersionen(body)
+	default:
+		return errors.New("unbekannte Datei")
 	}
 }
 
@@ -539,6 +579,14 @@ func (m *Manager) Sync(ctx context.Context, manual bool) (Status, error) {
 
 	// 2. Cryptographic Ed25519 signature check over exact manifest bytes
 	if !ed25519.Verify(pubKey, manifestRaw, sigBytes) {
+		// Transient CDN cache skew: new signature already served while manifest.json is still
+		// the exact previously verified local copy (within CacheSkewGrace).
+		if localMf, rerr := os.ReadFile(filepath.Join(m.ActiveDataDir(), "manifest.json")); rerr == nil &&
+			bytes.Equal(manifestRaw, localMf) && m.isCacheSkewWithinGrace() {
+			m.writeCheckState("wird_wiederholt", "")
+			m.refreshLocalStatusLocked()
+			return m.status, nil
+		}
 		err = errors.New("Ed25519-Signatur ungueltig (alter Stand bleibt erhalten)")
 		m.writeCheckState("fehler", err.Error())
 		m.refreshLocalStatusLocked()
@@ -592,15 +640,23 @@ func (m *Manager) Sync(ctx context.Context, manual bool) (Status, error) {
 			m.refreshLocalStatusLocked()
 			return m.status, ferr
 		}
-		if len(body) != meta.GroesseBytes {
-			err = fmt.Errorf("Groessenabweichung fuer %s (%d != %d)", req.rel, len(body), meta.GroesseBytes)
-			m.writeCheckState("fehler", err.Error())
-			m.refreshLocalStatusLocked()
-			return m.status, err
-		}
 		sum := sha256.Sum256(body)
-		if hex.EncodeToString(sum[:]) != strings.ToLower(meta.SHA256) {
-			err = fmt.Errorf("SHA-256-Abweichung fuer %s", req.rel)
+		sizeMismatch := len(body) != meta.GroesseBytes
+		hashMismatch := hex.EncodeToString(sum[:]) != strings.ToLower(meta.SHA256)
+		if sizeMismatch || hashMismatch {
+			// CDN cache skew on raw.githubusercontent.com (~5 min TTL):
+			// New signed manifest (gen > current) paired with an older, still schema-valid
+			// payload file must NOT publish and must NOT show an error on TV, but retry later.
+			if mf.Generation > m.status.Generation && validatePayloadForRel(req.rel, body) == nil && m.isCacheSkewWithinGrace() {
+				m.writeCheckState("wird_wiederholt", "")
+				m.refreshLocalStatusLocked()
+				return m.status, nil
+			}
+			if sizeMismatch {
+				err = fmt.Errorf("Groessenabweichung fuer %s (%d != %d)", req.rel, len(body), meta.GroesseBytes)
+			} else {
+				err = fmt.Errorf("SHA-256-Abweichung fuer %s", req.rel)
+			}
 			m.writeCheckState("fehler", err.Error())
 			m.refreshLocalStatusLocked()
 			return m.status, err
@@ -683,16 +739,27 @@ func (m *Manager) StartDailyLoop(ctx context.Context) {
 		_, _ = m.Sync(syncCtx, false)
 		cancel()
 
-		t := time.NewTicker(6 * time.Hour)
+		t := time.NewTicker(CacheSkewRetry)
 		defer t.Stop()
+		lastFull := m.nowFn()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				syncCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-				_, _ = m.Sync(syncCtx, false)
-				cancel()
+				st := m.Status()
+				if st.LastResult == "wird_wiederholt" {
+					syncCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+					_, _ = m.Sync(syncCtx, true)
+					cancel()
+					continue
+				}
+				if m.nowFn().Sub(lastFull) >= 6*time.Hour {
+					lastFull = m.nowFn()
+					syncCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+					_, _ = m.Sync(syncCtx, false)
+					cancel()
+				}
 			}
 		}
 	}()

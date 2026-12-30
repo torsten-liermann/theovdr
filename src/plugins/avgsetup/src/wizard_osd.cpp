@@ -208,8 +208,69 @@ void cAvgSetupOsd::FreeFonts()
     delete fMono_;  fMono_ = nullptr;
 }
 
+void cAvgSetupOsd::LoadEdidAndResOptions()
+{
+    edidOk_ = false;
+    edidMonitor_.clear();
+    edidUsableStr_.clear();
+
+    std::string edidMfg;
+    auto parseLine = [&](const std::string &line) {
+        auto eq = line.find('=');
+        if (eq == std::string::npos) return;
+        std::string k = line.substr(0, eq);
+        std::string v = line.substr(eq + 1);
+        while (!v.empty() && (v.back() == '\r' || v.back() == '\n' || v.back() == ' ')) v.pop_back();
+        if (k == "edid_ok") edidOk_ = (atoi(v.c_str()) != 0);
+        else if (k == "manufacturer" && v != "-") edidMfg = v;
+        else if (k == "monitor" && v != "-") edidMonitor_ = v;
+        else if ((k == "usable" || k == "usable_modes") && v != "none") edidUsableStr_ = v;
+    };
+
+    std::ifstream ef("/run/ehd.edid");
+    if (ef) {
+        std::string line;
+        while (std::getline(ef, line)) parseLine(line);
+    } else if (cPlugin *rb = cPluginManager::GetPlugin("reelbox")) {
+        int rc = 250;
+        cString reply = rb->SVDRPCommand("EDID", "", rc);
+        if (*reply) {
+            std::istringstream iss(*reply);
+            std::string tok;
+            while (iss >> tok) parseLine(tok);
+        }
+    }
+    if (!edidMfg.empty() && !edidMonitor_.empty() && edidMonitor_.find(edidMfg) == std::string::npos) {
+        edidMonitor_ = edidMfg + " " + edidMonitor_;
+    } else if (edidMonitor_.empty() && !edidMfg.empty()) {
+        edidMonitor_ = edidMfg;
+    }
+
+    auto hasToken = [&](const char *tok) -> bool {
+        if (!edidOk_) return true; // Without EDID, offer all card-supported modes with 15s confirm
+        std::string hay = "," + edidUsableStr_ + ",";
+        std::string ndl = std::string(",") + tok + ",";
+        return hay.find(ndl) != std::string::npos;
+    };
+
+    resOptions_.clear();
+    resOptions_.push_back({"auto", "Automatisch (wie gesendet)", "Automatisch", 1, 0, 1, 0});
+    if (hasToken("1080i50"))
+        resOptions_.push_back({"1080i50", "1080i50 (fest)", "1080i50", 0, 0, 1, 0});
+    if (hasToken("720p50"))
+        resOptions_.push_back({"720p50", "720p50 (fest)", "720p50", 0, 1, 0, 0});
+    if (hasToken("576p50"))
+        resOptions_.push_back({"576p50", "576p50 (fest)", "576p50", 0, 2, 0, 0});
+
+    if (resOptions_.size() == 1) {
+        resOptions_.push_back({"720p50", "720p50 (fest)", "720p50", 0, 1, 0, 0});
+    }
+}
+
 void cAvgSetupOsd::LoadCurrentSettings()
 {
+    LoadEdidAndResOptions();
+
     langs_.clear();
     langs_.push_back({"de_DE", "Deutsch (Deutschland)", "deu"});
     langs_.push_back({"en_US", "English", "eng"});
@@ -223,10 +284,38 @@ void cAvgSetupOsd::LoadCurrentSettings()
     else if (hdAspect == 2) scaleIdx_ = 2;
     else scaleIdx_ = 0;
 
-    int hdRes = ReadSetupInt("reelbox", "HDResolution", 1);
-    if (hdRes == 0) resIdx_ = 1;
-    else if (hdRes == 2) resIdx_ = 2;
-    else resIdx_ = 0;
+    bool hasAutoKey = false;
+    bool hasResKey = false;
+    for (cSetupLine *line = Setup.First(); line; line = Setup.Next(line)) {
+        if (!line->Plugin() || strcasecmp(line->Plugin(), "reelbox") != 0 || !line->Name()) continue;
+        if (strcasecmp(line->Name(), "HDauto_format") == 0) hasAutoKey = true;
+        if (strcasecmp(line->Name(), "HDResolution") == 0) hasResKey = true;
+    }
+    int hdAuto = hasAutoKey ? ReadSetupInt("reelbox", "HDauto_format", 1) : (hasResKey ? 0 : 1);
+    int hdRes = ReadSetupInt("reelbox", "HDResolution", 0);
+    int hdInt = ReadSetupInt("reelbox", "HDintProg", 1);
+    int hdNorm = ReadSetupInt("reelbox", "HDnorm", 0);
+
+    std::string curId = "auto";
+    if (!hdAuto) {
+        if (hdRes == 0) curId = "1080i50";
+        else if (hdRes == 2) curId = "576p50";
+        else curId = "720p50";
+    }
+    offerCurrentLabel_ = (curId == "auto") ? "Automatisch (wie gesendet)" : curId;
+    confirmPrevResId_ = curId;
+    confirmPrevAutoFmt_ = hdAuto;
+    confirmPrevHdRes_ = hdRes;
+    confirmPrevHdInt_ = hdInt;
+    confirmPrevHdNorm_ = hdNorm;
+
+    resIdx_ = 0;
+    for (size_t i = 0; i < resOptions_.size(); i++) {
+        if (resOptions_[i].id == curId) {
+            resIdx_ = static_cast<int>(i);
+            break;
+        }
+    }
 
     int overHdmi = ReadSetupInt("reelbox", "AudioOverHDMI", 1);
     int ac3 = ReadSetupInt("reelbox", "Ac3", 0);
@@ -384,12 +473,13 @@ void cAvgSetupOsd::ApplyLanguage()
     isyslog("avgsetup: Sprache gesetzt auf %s (%s)", sel.locale.c_str(), sel.label.c_str());
 }
 
-void cAvgSetupOsd::ApplyVideoAudio()
+void cAvgSetupOsd::ApplyVideoAudio(bool saveNow)
 {
+    if (resOptions_.empty()) LoadEdidAndResOptions();
+    const ResOption &opt = resOptions_[static_cast<size_t>(std::clamp(resIdx_, 0, static_cast<int>(resOptions_.size()) - 1))];
+
     int dispType = (aspectIdx_ == 1) ? 0 : 1; // 1=16:9, 0=4:3
     int hdAspect = (scaleIdx_ == 1) ? 0 : ((scaleIdx_ == 2) ? 2 : 1);
-    int hdRes = (resIdx_ == 1) ? 0 : ((resIdx_ == 2) ? 2 : 1); // 1=720p, 0=1080i, 2=576p
-    int hdIntProg = (resIdx_ == 1) ? 1 : 0; // 0=progressive, 1=interlaced
 
     int overHdmi = (audioIdx_ == 2) ? 0 : 1;
     int overHd = 1;
@@ -397,15 +487,65 @@ void cAvgSetupOsd::ApplyVideoAudio()
 
     StorePluginParam("reelbox", "HDDisplayType", dispType);
     StorePluginParam("reelbox", "HDAspect", hdAspect);
-    StorePluginParam("reelbox", "HDResolution", hdRes);
-    StorePluginParam("reelbox", "HDintProg", hdIntProg);
-    StorePluginParam("reelbox", "HDnorm", 0);
+    StorePluginParam("reelbox", "HDauto_format", opt.autoFmt);
+    StorePluginParam("reelbox", "HDResolution", opt.hdRes);
+    StorePluginParam("reelbox", "HDintProg", opt.hdInt);
+    StorePluginParam("reelbox", "HDnorm", opt.hdNorm);
     StorePluginParam("reelbox", "AudioOverHDMI", overHdmi);
     StorePluginParam("reelbox", "AudioOverHD", overHd);
     StorePluginParam("reelbox", "Ac3", ac3);
-    Setup.Save();
-    isyslog("avgsetup: Bild/Ton gesetzt: disp=%d aspect=%d res=%d int=%d hdmi=%d ac3=%d",
-            dispType, hdAspect, hdRes, hdIntProg, overHdmi, ac3);
+    if (cPlugin *rb = cPluginManager::GetPlugin("reelbox")) {
+        char modeBuf[32];
+        snprintf(modeBuf, sizeof(modeBuf), "%s", opt.id.c_str());
+        rb->Service("SetVideoMode", modeBuf);
+    }
+    if (saveNow) Setup.Save();
+    isyslog("avgsetup: Bild/Ton gesetzt: disp=%d aspect=%d mode=%s (auto=%d res=%d int=%d) hdmi=%d ac3=%d",
+            dispType, hdAspect, opt.id.c_str(), opt.autoFmt, opt.hdRes, opt.hdInt, overHdmi, ac3);
+}
+
+void cAvgSetupOsd::RevertPendingVideoMode()
+{
+    StorePluginParam("reelbox", "HDauto_format", confirmPrevAutoFmt_);
+    StorePluginParam("reelbox", "HDResolution", confirmPrevHdRes_);
+    StorePluginParam("reelbox", "HDintProg", confirmPrevHdInt_);
+    StorePluginParam("reelbox", "HDnorm", confirmPrevHdNorm_);
+    if (cPlugin *rb = cPluginManager::GetPlugin("reelbox")) {
+        char modeBuf[32];
+        snprintf(modeBuf, sizeof(modeBuf), "%s", confirmPrevResId_.empty() ? "720p50" : confirmPrevResId_.c_str());
+        rb->Service("SetVideoMode", modeBuf);
+    }
+    for (size_t i = 0; i < resOptions_.size(); i++) {
+        if (resOptions_[i].id == confirmPrevResId_) {
+            resIdx_ = static_cast<int>(i);
+            break;
+        }
+    }
+    confirmActive_ = false;
+    dirty_ = true;
+    isyslog("avgsetup: Rueckfall auf vorherigen HDMI-Modus %s", confirmPrevResId_.c_str());
+}
+
+bool cAvgSetupOsd::BeginVideoApplyWithConfirm(bool fromWizard)
+{
+    if (resOptions_.empty()) LoadEdidAndResOptions();
+    const ResOption &opt = resOptions_[static_cast<size_t>(std::clamp(resIdx_, 0, static_cast<int>(resOptions_.size()) - 1))];
+    bool changedMode = (opt.id != confirmPrevResId_);
+    if (!edidOk_ && changedMode) {
+        ApplyVideoAudio(false);
+        confirmActive_ = true;
+        confirmFinishAfter_ = fromWizard;
+        confirmDeadlineMs_ = NowMs() + 15000;
+        dirty_ = true;
+        return true; // waiting for 15s confirmation
+    }
+    ApplyVideoAudio(true);
+    confirmPrevResId_ = opt.id;
+    confirmPrevAutoFmt_ = opt.autoFmt;
+    confirmPrevHdRes_ = opt.hdRes;
+    confirmPrevHdInt_ = opt.hdInt;
+    confirmPrevHdNorm_ = opt.hdNorm;
+    return false;
 }
 
 void cAvgSetupOsd::RefreshNetworkInfo(bool force)
@@ -475,6 +615,12 @@ void cAvgSetupOsd::Show()
         dirty_ = true;
     } else if (mode_ == OsdMode::SoftwareUpdate) {
         RefreshSoftwareUpdateInfo(false);
+        dirty_ = true;
+    } else if (mode_ == OsdMode::VideoSettings) {
+        cursor_ = 2; // focus HDMI resolution
+        dirty_ = true;
+    } else if (mode_ == OsdMode::AutoResOffer) {
+        offerChoice_ = 1;
         dirty_ = true;
     }
     Draw();
@@ -608,25 +754,31 @@ void cAvgSetupOsd::DrawStepLanguage()
     DrawFooter("Beenden", "Weiter", nullptr, nullptr);
 }
 
-void cAvgSetupOsd::DrawStepVideoAudio()
+void cAvgSetupOsd::DrawStepVideoAudio(bool standalone)
 {
-    DrawHeader("Ersteinrichtung · Bildformat & Ton", "Schritt 2 von 6", 2, 6);
+    if (standalone) {
+        DrawHeader("Einstellungen · Bildformat & Ton", "HDMI", 0, 0);
+    } else {
+        DrawHeader("Ersteinrichtung · Bildformat & Ton", "Schritt 2 von 6", 2, 6);
+    }
 
-    int y = kHeaderH + 20;
+    int y = kHeaderH + 22;
     pm_->DrawText(cPoint(kMarginX, y), "Stellen Sie Fernseher-Format, Auflösung und HDMI-Ton ein (← / →):",
                   kTextMuted, kBgOsd, fBody_);
-    y += 34;
+    y += 36;
 
     static const char *kAspectOpts[2] = {"16:9 (Breitbild)", "4:3 (Standard)"};
     static const char *kScaleOpts[3]  = {"Seitenverhältnis erhalten", "Bildschirm füllen", "Zuschneiden"};
-    static const char *kResOpts[3]    = {"720p50 (empfohlen)", "1080i50", "576p50"};
-    static const char *kAudioOpts[3]  = {"HDMI Stereo (PCM, empfohlen)", "HDMI Dolby Digital (Bitstream)", "Analog / Klinke"};
+    static const char *kAudioOpts[3]  = {"HDMI Stereo (PCM)", "HDMI Dolby Digital (Bitstream)", "Analog / Klinke"};
 
-    struct Row { const char *label; const char *val; };
+    if (resOptions_.empty()) LoadEdidAndResOptions();
+    int ridx = std::clamp(resIdx_, 0, static_cast<int>(resOptions_.size()) - 1);
+
+    struct Row { const char *label; std::string val; };
     Row rows[4] = {
         {"Bildformat",     kAspectOpts[std::clamp(aspectIdx_, 0, 1)]},
         {"Bildanpassung",  kScaleOpts[std::clamp(scaleIdx_, 0, 2)]},
-        {"HDMI-Auflösung", kResOpts[std::clamp(resIdx_, 0, 2)]},
+        {"HDMI-Auflösung", resOptions_[static_cast<size_t>(ridx)].label},
         {"Tonausgabe",     kAudioOpts[std::clamp(audioIdx_, 0, 2)]},
     };
 
@@ -635,20 +787,100 @@ void cAvgSetupOsd::DrawStepVideoAudio()
         tColor bg = sel ? kHighlight : kSurface;
         tColor fg = sel ? kTextActive : kText;
         tColor sub = sel ? kTextActive : kHighlight;
-        DrawCard(kMarginX, y, kW - 2 * kMarginX, 54, bg, sel ? kHighlight : kBorder);
-        pm_->DrawText(cPoint(kMarginX + 16, y + (54 - fSub_->Height()) / 2), rows[i].label, fg, bg, fSub_);
-        std::string vtxt = sel ? (std::string("←  ") + rows[i].val + "  →") : std::string(rows[i].val);
+        DrawCard(kMarginX, y, kW - 2 * kMarginX, 56, bg, sel ? kHighlight : kBorder);
+        pm_->DrawText(cPoint(kMarginX + 16, y + (56 - fSub_->Height()) / 2), rows[i].label, fg, bg, fSub_);
+        std::string vtxt = sel ? ("←  " + rows[i].val + "  →") : rows[i].val;
+        vtxt = FitText(vtxt, 460, fBody_);
         int vw = fBody_->Width(vtxt.c_str());
-        pm_->DrawText(cPoint(kW - kMarginX - vw - 16, y + (54 - fBody_->Height()) / 2), vtxt.c_str(), sub, bg, fBody_);
-        y += 66;
+        pm_->DrawText(cPoint(kW - kMarginX - vw - 16, y + (56 - fBody_->Height()) / 2), vtxt.c_str(), sub, bg, fBody_);
+        y += 68;
     }
 
-    DrawCard(kMarginX, 374, kW - 2 * kMarginX, 74, kInfoBg, clrGreen);
-    pm_->DrawText(cPoint(kMarginX + 16, 388), "Empfehlung für moderne Flachbild-Fernseher:", kText, kInfoBg, fSmall_);
-    pm_->DrawText(cPoint(kMarginX + 16, 412), "16:9 · 720p50 · HDMI Stereo (PCM) – sofort kompatibel ohne AV-Receiver.",
-                  kTextMuted, kInfoBg, fSmall_);
+    // Compact, neutral status line below the cards (no green recommendation box)
+    y += 10;
+    std::string edidLine;
+    if (edidOk_) {
+        std::string shownModes;
+        for (size_t i = 1; i < resOptions_.size(); i++) {
+            if (!shownModes.empty()) shownModes += ", ";
+            shownModes += resOptions_[i].shortLabel;
+        }
+        edidLine = "Fernseher (EDID): " + (edidMonitor_.empty() ? "erkannt" : edidMonitor_)
+                 + " · Unterstützte Modi: " + shownModes;
+    } else {
+        edidLine = "Fernseher ohne EDID-Rückmeldung · Moduswechsel mit 15-Sekunden-Bestätigung.";
+    }
+    pm_->DrawText(cPoint(kMarginX + 4, y), FitText(edidLine, kW - 2 * kMarginX - 8, fSmall_).c_str(),
+                  kTextSoft, kBgOsd, fSmall_);
+    pm_->DrawText(cPoint(kMarginX + 4, y + 24),
+                  "Automatisch gibt 720p50-Sender in 720p50 und 1080i-Sender in 1080i50 aus.",
+                  kTextMuted, kBgOsd, fSmall_);
 
-    DrawFooter("Zurück", "Weiter", "Standard", nullptr);
+    DrawFooter(standalone ? "Abbrechen" : "Zurück", standalone ? "Übernehmen" : "Weiter", "Standard", nullptr);
+}
+
+void cAvgSetupOsd::DrawModeConfirm()
+{
+    DrawHeader("HDMI-Auflösung bestätigen", "15-Sek.-Rückfall", 0, 0);
+    int64_t remMs = std::max<int64_t>(0, confirmDeadlineMs_ - NowMs());
+    int remSec = static_cast<int>((remMs + 999) / 1000);
+
+    int ridx = std::clamp(resIdx_, 0, std::max(0, static_cast<int>(resOptions_.size()) - 1));
+    std::string newLabel = resOptions_.empty() ? "Automatisch" : resOptions_[static_cast<size_t>(ridx)].label;
+
+    int y = kHeaderH + 56;
+    DrawCard(kMarginX, y, kW - 2 * kMarginX, 180, kSurface, kHighlight);
+    pm_->DrawText(cPoint(kMarginX + 20, y + 20), "Ist das Fernsehbild klar sichtbar?", kHighlight, kSurface, fHead_);
+    pm_->DrawText(cPoint(kMarginX + 20, y + 60),
+                  FitText("Neuer Modus: " + newLabel, kW - 2 * kMarginX - 40, fSub_).c_str(),
+                  kText, kSurface, fSub_);
+    char cdBuf[128];
+    snprintf(cdBuf, sizeof(cdBuf), "Ohne Bestätigung folgt in %d Sekunden der Rückfall auf %s.",
+             remSec, confirmPrevResId_.empty() ? "720p50" : confirmPrevResId_.c_str());
+    pm_->DrawText(cPoint(kMarginX + 20, y + 102), FitText(cdBuf, kW - 2 * kMarginX - 40, fBody_).c_str(),
+                  kTextMuted, kSurface, fBody_);
+    DrawProgressBar(kMarginX + 20, y + 142, kW - 2 * kMarginX - 40, 14, remSec * 100 / 15, kHighlight);
+
+    DrawFooter("Zurücksetzen", "OK: Behalten", nullptr, nullptr);
+}
+
+void cAvgSetupOsd::DrawAutoResOffer()
+{
+    DrawHeader(std::string(PRODUKT_NAME_VERSION) + " · HDMI-Auflösung", "Neu", 0, 0);
+    int y = kHeaderH + 22;
+
+    DrawCard(kMarginX, y, kW - 2 * kMarginX, 152, kSurface, kBorder);
+    pm_->DrawText(cPoint(kMarginX + 18, y + 16), "Automatische HDMI-Auflösung verfügbar", kHighlight, kSurface, fHead_);
+    pm_->DrawText(cPoint(kMarginX + 18, y + 54),
+                  "„Automatisch (wie gesendet)“ gibt 720p50-Sender (z. B. Das Erste HD, ZDF HD)",
+                  kText, kSurface, fBody_);
+    pm_->DrawText(cPoint(kMarginX + 18, y + 78),
+                  "in 720p50 und 1080i-Sender in 1080i50 aus – ohne feste Vorgabe.",
+                  kText, kSurface, fBody_);
+    std::string curLine = "Ihre bisherige Einstellung bleibt unverändert: " + offerCurrentLabel_;
+    pm_->DrawText(cPoint(kMarginX + 18, y + 114), FitText(curLine, kW - 2 * kMarginX - 36, fSmall_).c_str(),
+                  kTextSoft, kSurface, fSmall_);
+    y += 174;
+
+    std::string opts[2] = {
+        "Bisherige Einstellung behalten (" + offerCurrentLabel_ + ")",
+        "Auf „Automatisch (wie gesendet)“ umstellen"
+    };
+    for (int i = 0; i < 2; i++) {
+        bool sel = (offerChoice_ == i);
+        tColor bg = sel ? kHighlight : kSurface;
+        tColor fg = sel ? kTextActive : kText;
+        DrawCard(kMarginX, y, kW - 2 * kMarginX, 58, bg, sel ? kHighlight : kBorder);
+        pm_->DrawText(cPoint(kMarginX + 18, y + (58 - fSub_->Height()) / 2),
+                      FitText(opts[i], kW - 2 * kMarginX - 36, fSub_).c_str(), fg, bg, fSub_);
+        y += 72;
+    }
+
+    pm_->DrawText(cPoint(kMarginX + 4, y + 8),
+                  "Jederzeit änderbar unter Menü → Einstellungen → Plugins → avgsetup → Bildformat & HDMI-Auflösung.",
+                  kTextSoft, kBgOsd, fSmall_);
+
+    DrawFooter("Behalten", "OK: Auswählen", nullptr, nullptr);
 }
 
 void cAvgSetupOsd::DrawStepTunerProbe()
@@ -861,10 +1093,13 @@ void cAvgSetupOsd::DrawStepScan(bool standalone)
             if (shown >= 8) break;
             pm_->DrawText(cPoint(kMarginX + 16, ly),
                           FitText(it.name, 420, fBody_).c_str(), kText, kSurface, fBody_);
-            int bx = kW - kMarginX - 220;
+            int bx = kW - kMarginX - 240;
             if (it.radio) {
                 DrawBadge(bx, ly + 1, "Radio", kText, clrBlue);
                 bx += 64;
+            } else if (it.hevc) {
+                DrawBadge(bx, ly + 1, "HEVC", kWarnFg, kWarnBg);
+                bx += 60;
             } else if (it.hd) {
                 DrawBadge(bx, ly + 1, "HD", kTextActive, kHighlight);
                 bx += 42;
@@ -913,9 +1148,14 @@ void cAvgSetupOsd::DrawStepScan(bool standalone)
         snprintf(head, sizeof(head), "Sendersuche fertig%s", netInfo.c_str());
         pm_->DrawText(cPoint(kMarginX + 16, y + 10), FitText(head, kW - 2 * kMarginX - 32, fSub_).c_str(),
                       kText, boxBg, fSub_);
-        char sum[160];
-        snprintf(sum, sizeof(sum), "TV: %d frei, %d verschlüsselt   ·   Radio: %d frei, %d verschlüsselt",
-                 sc.tvFta, sc.tvEncrypted, sc.radioFta, sc.radioEncrypted);
+        char sum[192];
+        if (sc.hevcCount > 0) {
+            snprintf(sum, sizeof(sum), "TV: %d frei, %d verschl. (%d HEVC nur Stream)   ·   Radio: %d frei, %d verschl.",
+                     sc.tvFta, sc.tvEncrypted, sc.hevcCount, sc.radioFta, sc.radioEncrypted);
+        } else {
+            snprintf(sum, sizeof(sum), "TV: %d frei, %d verschlüsselt   ·   Radio: %d frei, %d verschlüsselt",
+                     sc.tvFta, sc.tvEncrypted, sc.radioFta, sc.radioEncrypted);
+        }
         pm_->DrawText(cPoint(kMarginX + 16, y + 40), FitText(sum, kW - 2 * kMarginX - 32, fSmall_).c_str(),
                       kTextMuted, boxBg, fSmall_);
     }
@@ -960,8 +1200,11 @@ void cAvgSetupOsd::DrawStepScan(bool standalone)
             snprintf(rowTxt, sizeof(rowTxt), "%3d.  %s", previewScroll_ + i + 1, it.name.c_str());
             pm_->DrawText(cPoint(kMarginX + 16, ly), FitText(rowTxt, 430, fBody_).c_str(),
                           it.encrypted ? kTextSoft : kText, kSurface, fBody_);
-            int bx = kW - kMarginX - 220;
-            if (!it.radio && it.hd) {
+            int bx = kW - kMarginX - 240;
+            if (!it.radio && it.hevc) {
+                DrawBadge(bx, ly + 1, "HEVC", kWarnFg, kWarnBg);
+                bx += 60;
+            } else if (!it.radio && it.hd) {
                 DrawBadge(bx, ly + 1, "HD", kTextActive, kHighlight);
                 bx += 42;
             }
@@ -1087,14 +1330,16 @@ void cAvgSetupOsd::DrawStepDone()
     y += 84;
 
     static const char *kAspectOpts[2] = {"16:9", "4:3"};
-    static const char *kResOpts[3]    = {"720p50", "1080i50", "576p50"};
     static const char *kAudioOpts[3]  = {"HDMI Stereo (PCM)", "HDMI Dolby Digital", "Analog/Klinke"};
+    std::string resDisp = resOptions_.empty()
+        ? "Automatisch"
+        : resOptions_[static_cast<size_t>(std::clamp(resIdx_, 0, static_cast<int>(resOptions_.size()) - 1))].shortLabel;
 
     TunerProbeSnapshot ps = prober_.Snapshot();
-    char bufVideo[96], bufTuner[96], bufChan[128], bufNet[96];
+    char bufVideo[128], bufTuner[96], bufChan[128], bufNet[96];
     snprintf(bufVideo, sizeof(bufVideo), "%s · %s · %s",
              kAspectOpts[std::clamp(aspectIdx_, 0, 1)],
-             kResOpts[std::clamp(resIdx_, 0, 2)],
+             resDisp.c_str(),
              kAudioOpts[std::clamp(audioIdx_, 0, 2)]);
     snprintf(bufTuner, sizeof(bufTuner), "%d von %d Kabel-Tunern bestätigt",
              ps.lockedTuners, ps.totalCableTuners);
@@ -1219,16 +1464,22 @@ void cAvgSetupOsd::Draw()
     if (!osd_ || !pm_) return;
     pm_->Fill(kBgOsd);
 
-    if (mode_ == OsdMode::FactoryReset) {
+    if (confirmActive_) {
+        DrawModeConfirm();
+    } else if (mode_ == OsdMode::FactoryReset) {
         DrawFactoryReset();
     } else if (mode_ == OsdMode::SoftwareUpdate) {
         DrawSoftwareUpdate();
+    } else if (mode_ == OsdMode::VideoSettings) {
+        DrawStepVideoAudio(true);
+    } else if (mode_ == OsdMode::AutoResOffer) {
+        DrawAutoResOffer();
     } else if (mode_ == OsdMode::StandaloneScan) {
         DrawStepScan(true);
     } else {
         switch (step_) {
             case 1: DrawStepLanguage(); break;
-            case 2: DrawStepVideoAudio(); break;
+            case 2: DrawStepVideoAudio(false); break;
             case 3: DrawStepTunerProbe(); break;
             case 4: DrawStepScan(false); break;
             case 5: DrawStepNetworkQr(); break;
@@ -1440,6 +1691,20 @@ void cAvgSetupOsd::DrawSoftwareUpdate()
                 : ("Zuletzt signiert geprüft: " + FormatIsoLocalShort(upd_.lastSuccess));
             pm_->DrawText(cPoint(kMarginX + 18, y + 90),
                           FitText(okTs, kW - 2 * kMarginX - 36, fSmall_).c_str(), kTextSoft, kInfoBg, fSmall_);
+        } else if (upd_.checkState == "pending") {
+            DrawCard(kMarginX, y, kW - 2 * kMarginX, 168, kSurface, kHighlight);
+            pm_->DrawText(cPoint(kMarginX + 18, y + 18), "Online-Daten werden gerade aktualisiert.", kHighlight, kSurface, fSub_);
+            pm_->DrawText(cPoint(kMarginX + 18, y + 54), verLine, kText, kSurface, fBody_);
+            std::string hint = !upd_.checkHint.empty()
+                ? upd_.checkHint
+                : "Die Prüfung wird in wenigen Minuten automatisch wiederholt.";
+            pm_->DrawText(cPoint(kMarginX + 18, y + 88),
+                          FitText(hint, kW - 2 * kMarginX - 36, fSmall_).c_str(), kTextMuted, kSurface, fSmall_);
+            if (!upd_.lastSuccess.empty()) {
+                std::string okTs = "Bisheriger Stand bleibt aktiv (zuletzt bestätigt: " + FormatIsoLocalShort(upd_.lastSuccess) + ")";
+                pm_->DrawText(cPoint(kMarginX + 18, y + 122),
+                              FitText(okTs, kW - 2 * kMarginX - 36, fSmall_).c_str(), kTextSoft, kSurface, fSmall_);
+            }
         } else if (upd_.checkState == "error") {
             DrawCard(kMarginX, y, kW - 2 * kMarginX, 236, kErrBg, clrRed);
             pm_->DrawText(cPoint(kMarginX + 18, y + 16), "Prüfung auf Aktualisierungen nicht möglich.", kText, kErrBg, fSub_);
@@ -1771,6 +2036,7 @@ eOSState cAvgSetupOsd::ProcessWizardKey(eKeys Key)
     }
 
     if (step_ == 2) {
+        int nRes = std::max(1, static_cast<int>(resOptions_.size()));
         switch (Key) {
             case kUp:
                 cursor_ = (cursor_ + 3) % 4;
@@ -1783,14 +2049,14 @@ eOSState cAvgSetupOsd::ProcessWizardKey(eKeys Key)
             case kLeft:
                 if (cursor_ == 0) aspectIdx_ = (aspectIdx_ + 1) % 2;
                 else if (cursor_ == 1) scaleIdx_ = (scaleIdx_ + 2) % 3;
-                else if (cursor_ == 2) resIdx_ = (resIdx_ + 2) % 3;
+                else if (cursor_ == 2) resIdx_ = (resIdx_ + nRes - 1) % nRes;
                 else if (cursor_ == 3) audioIdx_ = (audioIdx_ + 2) % 3;
                 dirty_ = true;
                 return osContinue;
             case kRight:
                 if (cursor_ == 0) aspectIdx_ = (aspectIdx_ + 1) % 2;
                 else if (cursor_ == 1) scaleIdx_ = (scaleIdx_ + 1) % 3;
-                else if (cursor_ == 2) resIdx_ = (resIdx_ + 1) % 3;
+                else if (cursor_ == 2) resIdx_ = (resIdx_ + 1) % nRes;
                 else if (cursor_ == 3) audioIdx_ = (audioIdx_ + 1) % 3;
                 dirty_ = true;
                 return osContinue;
@@ -1800,8 +2066,9 @@ eOSState cAvgSetupOsd::ProcessWizardKey(eKeys Key)
                 return osContinue;
             case kOk:
             case kGreen:
-                ApplyVideoAudio();
-                EnterStep(3);
+                if (!BeginVideoApplyWithConfirm(true)) {
+                    EnterStep(3);
+                }
                 return osContinue;
             case kRed:
             case kBack:
@@ -1922,13 +2189,132 @@ eOSState cAvgSetupOsd::ProcessFactoryResetKey(eKeys Key)
     }
 }
 
+eOSState cAvgSetupOsd::ProcessVideoSettingsKey(eKeys Key)
+{
+    int nRes = std::max(1, static_cast<int>(resOptions_.size()));
+    switch (Key) {
+        case kUp:
+            cursor_ = (cursor_ + 3) % 4;
+            dirty_ = true;
+            return osContinue;
+        case kDown:
+            cursor_ = (cursor_ + 1) % 4;
+            dirty_ = true;
+            return osContinue;
+        case kLeft:
+            if (cursor_ == 0) aspectIdx_ = (aspectIdx_ + 1) % 2;
+            else if (cursor_ == 1) scaleIdx_ = (scaleIdx_ + 2) % 3;
+            else if (cursor_ == 2) resIdx_ = (resIdx_ + nRes - 1) % nRes;
+            else if (cursor_ == 3) audioIdx_ = (audioIdx_ + 2) % 3;
+            dirty_ = true;
+            return osContinue;
+        case kRight:
+            if (cursor_ == 0) aspectIdx_ = (aspectIdx_ + 1) % 2;
+            else if (cursor_ == 1) scaleIdx_ = (scaleIdx_ + 1) % 3;
+            else if (cursor_ == 2) resIdx_ = (resIdx_ + 1) % nRes;
+            else if (cursor_ == 3) audioIdx_ = (audioIdx_ + 1) % 3;
+            dirty_ = true;
+            return osContinue;
+        case kYellow:
+            aspectIdx_ = 0; scaleIdx_ = 0; resIdx_ = 0; audioIdx_ = 0;
+            dirty_ = true;
+            return osContinue;
+        case kOk:
+        case kGreen:
+            if (BeginVideoApplyWithConfirm(false)) {
+                return osContinue;
+            }
+            return osEnd;
+        case kRed:
+        case kBack:
+            return osEnd;
+        default:
+            return osContinue;
+    }
+}
+
+eOSState cAvgSetupOsd::ProcessAutoResOfferKey(eKeys Key)
+{
+    switch (Key) {
+        case kUp:
+        case kLeft:
+            offerChoice_ = 0;
+            dirty_ = true;
+            return osContinue;
+        case kDown:
+        case kRight:
+            offerChoice_ = 1;
+            dirty_ = true;
+            return osContinue;
+        case kOk:
+        case kGreen:
+            if (offerChoice_ == 1) {
+                resIdx_ = 0;
+                if (BeginVideoApplyWithConfirm(false)) {
+                    return osContinue;
+                }
+            }
+            if (cb_.onAutoResOfferDone) cb_.onAutoResOfferDone();
+            return osEnd;
+        case kRed:
+        case kBack:
+            if (cb_.onAutoResOfferDone) cb_.onAutoResOfferDone();
+            return osEnd;
+        default:
+            return osContinue;
+    }
+}
+
+eOSState cAvgSetupOsd::ProcessModeConfirmKey(eKeys Key)
+{
+    if (Key == kNone) {
+        int64_t now = NowMs();
+        if (now >= confirmDeadlineMs_) {
+            RevertPendingVideoMode();
+            return osContinue;
+        }
+        if (now - lastRedrawMs_ >= 400) dirty_ = true;
+        return osContinue;
+    }
+    if (Key == kOk || Key == kGreen) {
+        confirmActive_ = false;
+        const ResOption &opt = resOptions_[static_cast<size_t>(std::clamp(resIdx_, 0, std::max(0, static_cast<int>(resOptions_.size()) - 1)))];
+        confirmPrevResId_ = opt.id;
+        confirmPrevAutoFmt_ = opt.autoFmt;
+        confirmPrevHdRes_ = opt.hdRes;
+        confirmPrevHdInt_ = opt.hdInt;
+        confirmPrevHdNorm_ = opt.hdNorm;
+        Setup.Save();
+        if (mode_ == OsdMode::AutoResOffer) {
+            if (cb_.onAutoResOfferDone) cb_.onAutoResOfferDone();
+            return osEnd;
+        }
+        if (confirmFinishAfter_) {
+            EnterStep(3);
+            return osContinue;
+        }
+        return osEnd;
+    }
+    if (Key == kRed || Key == kBack) {
+        RevertPendingVideoMode();
+        return osContinue;
+    }
+    return osContinue;
+}
+
 eOSState cAvgSetupOsd::ProcessKey(eKeys Key)
 {
     eOSState st = osContinue;
-    if (mode_ == OsdMode::FactoryReset) {
+    if (confirmActive_) {
+        st = ProcessModeConfirmKey(Key);
+    } else if (mode_ == OsdMode::FactoryReset) {
         st = ProcessFactoryResetKey(Key);
     } else if (mode_ == OsdMode::SoftwareUpdate) {
         st = ProcessSoftwareUpdateKey(Key);
+    } else if (mode_ == OsdMode::VideoSettings) {
+        st = ProcessVideoSettingsKey(Key);
+    } else if (mode_ == OsdMode::AutoResOffer) {
+        st = ProcessAutoResOfferKey(Key);
     } else if (mode_ == OsdMode::StandaloneScan) {
         st = ProcessScanKey(Key, true);
     } else {

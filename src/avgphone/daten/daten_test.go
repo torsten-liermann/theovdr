@@ -327,3 +327,140 @@ func TestQuerySNTPAndInvalidStratum(t *testing.T) {
 		t.Fatal("expected stratum 0 SNTP packet to be rejected")
 	}
 }
+
+func TestSyncCDNCacheSkewNoErrorAndAutoRetry(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gen1 := buildSignedDataset(t, priv, 1, "2026-12-28", "", nil)
+	gen2 := buildSignedDataset(t, priv, 2, "2026-12-29", "", nil)
+
+	var (
+		mu     sync.Mutex
+		served map[string][]byte
+	)
+	served = map[string][]byte{}
+	for k, v := range gen1 {
+		served[k] = v
+	}
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		rel := strings.TrimPrefix(r.URL.Path, "/")
+		data, ok := served[rel]
+		mu.Unlock()
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	defer ts.Close()
+
+	td := t.TempDir()
+	caFile := filepath.Join(td, "ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw})
+	if err := os.WriteFile(caFile, caPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pubFile := filepath.Join(td, "pubkey.ed25519")
+	if err := os.WriteFile(pubFile, []byte(base64.StdEncoding.EncodeToString(pub)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	builtinDir := filepath.Join(td, "builtin")
+	runtimeDir := filepath.Join(td, "runtime")
+	if err := publishDir(builtinDir, gen1); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	mgr := NewManager(Config{
+		PubKeyPath: pubFile,
+		BuiltinDir: builtinDir,
+		RuntimeDir: runtimeDir,
+		CAFile:     caFile,
+		BaseURL:    ts.URL,
+		Now:        func() time.Time { return now },
+	})
+
+	// 1. Initial verified sync at gen 1
+	st, err := mgr.Sync(context.Background(), true)
+	if err != nil || !st.Verified || st.Generation != 1 {
+		t.Fatalf("initial sync failed: st=%+v err=%v", st, err)
+	}
+	savedSuccess := st.LastSuccess
+
+	// 2. CDN cache skew: new signed manifest (gen 2) + old cached anbieter.json (gen 1)
+	// Must NOT return error, must NOT set FailedSince, must NOT publish half-state!
+	mixed := map[string][]byte{}
+	for k, v := range gen2 {
+		mixed[k] = v
+	}
+	mixed["anbieter.json"] = gen1["anbieter.json"]
+	mu.Lock()
+	served = mixed
+	mu.Unlock()
+
+	now = now.Add(2 * time.Minute)
+	st, err = mgr.Sync(context.Background(), true)
+	if err != nil {
+		t.Fatalf("CDN cache skew (new manifest + old payload) must not return error, got: %v", err)
+	}
+	if st.LastResult != "wird_wiederholt" || st.LastError != "" || st.FailedSince != "" || !st.Verified {
+		t.Fatalf("unexpected status on CDN cache skew: %+v", st)
+	}
+	if st.Generation != 1 || st.Stand != "2026-12-28" || st.LastSuccess != savedSuccess {
+		t.Fatalf("previous verified state must stay intact during CDN skew: %+v", st)
+	}
+
+	// 3. Also test new manifest.json.sig (gen 2) + old cached manifest.json (gen 1)
+	sigSkew := map[string][]byte{}
+	for k, v := range gen1 {
+		sigSkew[k] = v
+	}
+	sigSkew["manifest.json.sig"] = gen2["manifest.json.sig"]
+	mu.Lock()
+	served = sigSkew
+	mu.Unlock()
+
+	now = now.Add(2 * time.Minute)
+	st, err = mgr.Sync(context.Background(), true)
+	if err != nil || st.LastResult != "wird_wiederholt" || st.FailedSince != "" {
+		t.Fatalf("CDN sig/manifest skew must retry calmly without error, got st=%+v err=%v", st, err)
+	}
+
+	// 4. After CDN catches up (all gen 2), retry succeeds cleanly!
+	mu.Lock()
+	served = gen2
+	mu.Unlock()
+	now = now.Add(3 * time.Minute)
+	st, err = mgr.Sync(context.Background(), true)
+	if err != nil || st.LastResult != "aktualisiert" || st.Generation != 2 || !st.Verified || st.FailedSince != "" {
+		t.Fatalf("recovery after CDN skew failed: st=%+v err=%v", st, err)
+	}
+
+	// 5. Persistent skew beyond 15-minute grace window must escalate to error!
+	gen3 := buildSignedDataset(t, priv, 3, "2026-12-30", "", nil)
+	stuckMix := map[string][]byte{}
+	for k, v := range gen3 {
+		stuckMix[k] = v
+	}
+	stuckMix["versionen.json"] = gen2["versionen.json"]
+	mu.Lock()
+	served = stuckMix
+	mu.Unlock()
+
+	now = now.Add(2 * time.Minute)
+	st, err = mgr.Sync(context.Background(), true)
+	if err != nil || st.LastResult != "wird_wiederholt" {
+		t.Fatalf("first skew should retry calmly: st=%+v err=%v", st, err)
+	}
+	now = now.Add(20 * time.Minute)
+	st, err = mgr.Sync(context.Background(), true)
+	if err == nil || st.LastResult != "fehler" || st.FailedSince == "" {
+		t.Fatalf("skew beyond 15m grace must escalate to error: st=%+v err=%v", st, err)
+	}
+}

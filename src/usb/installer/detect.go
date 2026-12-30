@@ -458,7 +458,7 @@ func inspectDisk(diskName, usbBootDir string) DiskInspection {
 			}
 			if fileExistsNonEmpty(filepath.Join(mnt, "VDR_A.ZST")) || fileExistsNonEmpty(filepath.Join(mnt, "VDR_B.ZST")) {
 				hasTheoBoot = true
-				di.OSDetails = append(di.OSDetails, fmt.Sprintf("%s: A/B-Startpartition (VDR_A/B.ZST)", pdev))
+				di.OSDetails = append(di.OSDetails, fmt.Sprintf("%s: Startpartition mit Rückfall (VDR_A/B.ZST)", pdev))
 			}
 		}
 
@@ -610,7 +610,7 @@ func inspectDisk(diskName, usbBootDir string) DiskInspection {
 	switch {
 	case hasTheoBoot && hasAvgArchiv:
 		di.DetectedOS = "installiert"
-		di.DetectedOSLabel = prodName + " (bestehende A/B-Installation)"
+		di.DetectedOSLabel = prodName + " (bereits installiert)"
 		di.Has378DualLayout = true
 	case has378Boot && hasAvgArchiv:
 		di.DetectedOS = "378"

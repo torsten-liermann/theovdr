@@ -1557,17 +1557,19 @@ void DvbcScanner::Action()
             for (const auto &kv : foundById) curList.push_back(kv.second);
             SortScannedChannels(curList, orderPtr);
 
-            int tvF = 0, tvE = 0, radF = 0, radE = 0;
+            int tvF = 0, tvE = 0, radF = 0, radE = 0, hevcN = 0;
             std::vector<ScanPreviewItem> allPrev;
             allPrev.reserve(curList.size());
             for (const auto &ch : curList) {
                 bool r = ch.IsRadio();
                 bool e = ch.IsEncrypted();
+                bool hv = (!r && ch.vtype == 0x24);
                 if (!r && !e) tvF++;
                 else if (!r && e) tvE++;
                 else if (r && !e) radF++;
                 else radE++;
-                allPrev.push_back(ScanPreviewItem{ch.name, r, e, ch.IsHd(), ch.frequencyKhz});
+                if (hv) hevcN++;
+                allPrev.push_back(ScanPreviewItem{ch.name, r, e, ch.IsHd(), hv, ch.frequencyKhz});
             }
 
             std::lock_guard<std::mutex> lk(mu_);
@@ -1575,6 +1577,7 @@ void DvbcScanner::Action()
             snap_.tvEncrypted = tvE;
             snap_.radioFta = radF;
             snap_.radioEncrypted = radE;
+            snap_.hevcCount = hevcN;
             snap_.allFound = std::move(allPrev);
             snap_.recent.clear();
             for (size_t k = 0; k < snap_.allFound.size() && k < 10; k++) {

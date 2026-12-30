@@ -57,6 +57,7 @@ public:
     explicit cAvgSetupMenu(cPlugin *plug) : plug_(plug)
     {
         SetTitle("Ersteinrichtung & Sendersuche");
+        Add(new cOsdItem("Bildformat & HDMI-Auflösung...", osUser4));
         Add(new cOsdItem("Ersteinrichtung starten (6 Schritte)", osUser1));
         Add(new cOsdItem("Sendersuche starten (DVB-C)", osUser2));
         Add(new cOsdItem("Für Weitergabe zurücksetzen...", osUser3));
@@ -68,6 +69,11 @@ protected:
     eOSState ProcessKey(eKeys Key) override
     {
         eOSState state = cMenuSetupPage::ProcessKey(Key);
+        if (state == osUser4) {
+            plug_->Service("OpenVideoSettings", nullptr);
+            cRemote::CallPlugin("avgsetup");
+            return osEnd;
+        }
         if (state == osUser1) {
             plug_->Service("OpenWizard", nullptr);
             cRemote::CallPlugin("avgsetup");
@@ -96,6 +102,7 @@ class cPluginAvgSetup : public cPlugin {
 private:
     int setupCompleted_ = 0;
     bool hasSetupCompletedKey_ = false;
+    int autoResOffered_ = 0;
     bool autoLaunchChecked_ = false;
     time_t startTime_ = 0;
     std::string savedCountry_ = "DE";
@@ -114,11 +121,42 @@ private:
     {
         setupCompleted_ = 1;
         hasSetupCompletedKey_ = true;
+        autoResOffered_ = 1;
         SetupStore("SetupCompleted", 1);
+        SetupStore("AutoResOffered", 1);
         Setup.Save();
         std::string m = FirstSetupMarkerPath();
         unlink(m.c_str());
         isyslog("avgsetup: Ersteinrichtung abgeschlossen (SetupCompleted=1)");
+    }
+
+    void MarkAutoResOffered()
+    {
+        autoResOffered_ = 1;
+        SetupStore("AutoResOffered", 1);
+        Setup.Save();
+        isyslog("avgsetup: Hinweis auf automatische HDMI-Aufloesung abgeschlossen (AutoResOffered=1)");
+    }
+
+    bool ShouldOfferAutoRes() const
+    {
+        if (autoResOffered_ != 0) return false;
+        if (ShouldAutoLaunchWizard()) return false;
+        bool hasAutoKey = false;
+        int autoVal = 0;
+        bool hasResKey = false;
+        for (cSetupLine *line = Setup.First(); line; line = Setup.Next(line)) {
+            if (!line->Plugin() || strcasecmp(line->Plugin(), "reelbox") != 0 || !line->Name() || !line->Value())
+                continue;
+            if (strcasecmp(line->Name(), "HDauto_format") == 0) {
+                hasAutoKey = true;
+                autoVal = atoi(line->Value());
+            } else if (strcasecmp(line->Name(), "HDResolution") == 0) {
+                hasResKey = true;
+            }
+        }
+        if (hasAutoKey && autoVal != 0) return false;
+        return hasResKey || hasAutoKey;
     }
 
     bool ShouldAutoLaunchWizard() const
@@ -155,6 +193,10 @@ public:
         if (strcasecmp(Name, "SetupCompleted") == 0) {
             setupCompleted_ = atoi(Value) ? 1 : 0;
             hasSetupCompletedKey_ = true;
+            return true;
+        }
+        if (strcasecmp(Name, "AutoResOffered") == 0) {
+            autoResOffered_ = atoi(Value) ? 1 : 0;
             return true;
         }
         if (strcasecmp(Name, "Country") == 0 && Value) {
@@ -197,6 +239,16 @@ public:
             pendingExplicit_ = true;
             return true;
         }
+        if (strcmp(Id, "OpenVideoSettings") == 0) {
+            pendingMode_ = avgsetup::OsdMode::VideoSettings;
+            pendingExplicit_ = true;
+            return true;
+        }
+        if (strcmp(Id, "OpenAutoResOffer") == 0) {
+            pendingMode_ = avgsetup::OsdMode::AutoResOffer;
+            pendingExplicit_ = true;
+            return true;
+        }
         return false;
     }
 
@@ -214,6 +266,7 @@ public:
 
         avgsetup::WizardCallbacks cb;
         cb.onWizardFinished = [this]() { MarkSetupCompleted(); };
+        cb.onAutoResOfferDone = [this]() { MarkAutoResOffered(); };
         cb.onStepChanged = [this](int s) { activeStep_.store(s); };
         cb.onClosed = [this]() {
             osdOpen_.store(false);
@@ -250,11 +303,19 @@ public:
                     pendingMode_ = avgsetup::OsdMode::Wizard;
                     pendingExplicit_ = true;
                     cRemote::CallPlugin("avgsetup");
-                } else if (!hasSetupCompletedKey_) {
-                    setupCompleted_ = 1;
-                    hasSetupCompletedKey_ = true;
-                    SetupStore("SetupCompleted", 1);
-                    isyslog("avgsetup: Vorhandenes eingerichtetes System erkannt – keine Ersteinrichtung");
+                } else {
+                    if (!hasSetupCompletedKey_) {
+                        setupCompleted_ = 1;
+                        hasSetupCompletedKey_ = true;
+                        SetupStore("SetupCompleted", 1);
+                        isyslog("avgsetup: Vorhandenes eingerichtetes System erkannt – keine Ersteinrichtung");
+                    }
+                    if (ShouldOfferAutoRes()) {
+                        isyslog("avgsetup: Bestehende Box mit fester Aufloesung – biete 'Automatisch' einmal an");
+                        pendingMode_ = avgsetup::OsdMode::AutoResOffer;
+                        pendingExplicit_ = true;
+                        cRemote::CallPlugin("avgsetup");
+                    }
                 }
             }
         }
@@ -267,6 +328,8 @@ public:
             "SCAN [anbieter-id]\n    DVB-C Sendersuche am Fernseher oeffnen (mit Anbieterwahl; mit ID direkter Start).",
             "PROVIDERS\n    Geladene Laender, Kabel- und Satellitenanbieter auflisten.",
             "UPDATE\n    Software-Aktualisierung mit Aenderungen und TV-Bestaetigung oeffnen.",
+            "VIDEO\n    Bildformat & HDMI-Aufloesung am Fernseher oeffnen.",
+            "OFFER\n    Einmaliges Angebot fuer automatische HDMI-Aufloesung oeffnen.",
             "RESET\n    Dialog 'Fuer Weitergabe zuruecksetzen' oeffnen.",
             "STATUS\n    Zustand von Ersteinrichtung und Sendersuche anzeigen.",
             nullptr
@@ -309,6 +372,18 @@ public:
             cRemote::CallPlugin("avgsetup");
             return "Software-Aktualisierung angefordert";
         }
+        if (strcasecmp(Command, "VIDEO") == 0) {
+            pendingMode_ = avgsetup::OsdMode::VideoSettings;
+            pendingExplicit_ = true;
+            cRemote::CallPlugin("avgsetup");
+            return "Bildformat-Einstellungen angefordert";
+        }
+        if (strcasecmp(Command, "OFFER") == 0) {
+            pendingMode_ = avgsetup::OsdMode::AutoResOffer;
+            pendingExplicit_ = true;
+            cRemote::CallPlugin("avgsetup");
+            return "Automatik-Angebot angefordert";
+        }
         if (strcasecmp(Command, "RESET") == 0) {
             pendingMode_ = avgsetup::OsdMode::FactoryReset;
             pendingExplicit_ = true;
@@ -322,8 +397,11 @@ public:
             else if (am == 1) mname = "scan";
             else if (am == 2) mname = "reset";
             else if (am == 3) mname = "update";
-            return cString::sprintf("setup_completed=%d marker=%d osd_open=%d mode=%s step=%d country=%s provider=%s",
+            else if (am == 4) mname = "video";
+            else if (am == 5) mname = "offer";
+            return cString::sprintf("setup_completed=%d auto_res_offered=%d marker=%d osd_open=%d mode=%s step=%d country=%s provider=%s",
                                     setupCompleted_,
+                                    autoResOffered_,
                                     FileExists(FirstSetupMarkerPath()) ? 1 : 0,
                                     osdOpen_.load() ? 1 : 0,
                                     mname,

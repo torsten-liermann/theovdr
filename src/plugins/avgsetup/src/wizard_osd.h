@@ -23,10 +23,13 @@ enum class OsdMode {
     StandaloneScan,
     FactoryReset,
     SoftwareUpdate,
+    VideoSettings,
+    AutoResOffer,
 };
 
 struct WizardCallbacks {
     std::function<void()> onWizardFinished;
+    std::function<void()> onAutoResOfferDone;
     std::function<void(int step)> onStepChanged;
     std::function<void()> onClosed;
 };
@@ -74,11 +77,38 @@ private:
     std::vector<LangOption> langs_;
     int langIdx_ = 0;
 
-    // Step 2: video & audio
+    // Step 2 / VideoSettings: video & audio + EDID-filtered resolution options
+    struct ResOption {
+        std::string id;         // "auto", "1080i50", "720p50", "576p50"
+        std::string label;
+        std::string shortLabel;
+        int autoFmt = 1;
+        int hdRes = 0;
+        int hdInt = 1;
+        int hdNorm = 0;
+    };
+    std::vector<ResOption> resOptions_;
+    bool edidOk_ = false;
+    std::string edidMonitor_;
+    std::string edidUsableStr_;
     int aspectIdx_ = 0;  // 0 = 16:9, 1 = 4:3
     int scaleIdx_ = 0;   // 0 = Seitenverhaeltnis, 1 = Fuellen, 2 = Zuschneiden
-    int resIdx_ = 0;     // 0 = 720p50, 1 = 1080i50, 2 = 576p50
+    int resIdx_ = 0;     // index into resOptions_ (0 = Automatisch (wie gesendet))
     int audioIdx_ = 0;   // 0 = HDMI Stereo (PCM), 1 = HDMI Dolby Digital, 2 = Analog/Klinke
+
+    // 15-second mode confirmation when TV EDID is missing
+    bool confirmActive_ = false;
+    int64_t confirmDeadlineMs_ = 0;
+    std::string confirmPrevResId_;
+    int confirmPrevAutoFmt_ = 0;
+    int confirmPrevHdRes_ = 1;
+    int confirmPrevHdInt_ = 0;
+    int confirmPrevHdNorm_ = 0;
+    bool confirmFinishAfter_ = false; // wizard -> step 3, else close
+
+    // One-time auto-resolution offer for existing boxes
+    int offerChoice_ = 1; // 0 = bisherige behalten, 1 = auf Automatisch umstellen
+    std::string offerCurrentLabel_;
 
     // Step 3: tuner probe
     DvbcTunerProber prober_;
@@ -136,6 +166,7 @@ private:
 
     void LoadFonts();
     void FreeFonts();
+    void LoadEdidAndResOptions();
     void LoadCurrentSettings();
     void LoadProviderSelection();
     void SaveProviderSelection();
@@ -143,7 +174,9 @@ private:
     ScanConfig BuildSelectedScanConfig() const;
     void StartSelectedScan();
     void ApplyLanguage();
-    void ApplyVideoAudio();
+    void ApplyVideoAudio(bool saveNow = true);
+    void RevertPendingVideoMode();
+    bool BeginVideoApplyWithConfirm(bool fromWizard);
     void RefreshNetworkInfo(bool force);
     void EnterStep(int newStep);
     void StartFactoryReset();
@@ -159,7 +192,9 @@ private:
     std::string FitText(const std::string &txt, int maxW, const cFont *font) const;
 
     void DrawStepLanguage();
-    void DrawStepVideoAudio();
+    void DrawStepVideoAudio(bool standalone = false);
+    void DrawModeConfirm();
+    void DrawAutoResOffer();
     void DrawStepTunerProbe();
     void DrawStepScan(bool standalone);
     void DrawStepNetworkQr();
@@ -168,6 +203,9 @@ private:
     void DrawSoftwareUpdate();
 
     eOSState ProcessWizardKey(eKeys Key);
+    eOSState ProcessVideoSettingsKey(eKeys Key);
+    eOSState ProcessAutoResOfferKey(eKeys Key);
+    eOSState ProcessModeConfirmKey(eKeys Key);
     eOSState ProcessScanKey(eKeys Key, bool standalone);
     eOSState ProcessFactoryResetKey(eKeys Key);
     eOSState ProcessSoftwareUpdateKey(eKeys Key);

@@ -230,7 +230,7 @@
       <p>Beim ersten Start erscheint automatisch die <strong>Ersteinrichtung</strong> auf dem Fernseher. Sie führen sie allein mit der Reel-Fernbedienung durch (<span class="key">↑</span> <span class="key">↓</span> wählen, <span class="key">←</span> <span class="key">→</span> ändern, <span class="key">OK</span> oder <span class="dot dot-g"></span>Grün weiter):</p>
       <ol>
         <li><strong>Sprache:</strong> Menü- und Tonsprache wählen (Vorgabe: Deutsch) und mit <span class="key">OK</span> bestätigen.</li>
-        <li><strong>Bildformat und Ton:</strong> Für moderne Flachbild-Fernseher passt die Vorgabe <strong>16:9 · 720p50 · HDMI Stereo (PCM)</strong>. Bei Bedarf auf Dolby Digital oder 1080i50 umstellen.</li>
+        <li><strong>Bildformat und Ton:</strong> Vorgabe ist <strong>16:9 · Automatisch (wie gesendet) · HDMI Stereo (PCM)</strong>. Dabei werden 720p50-Sender (z. B. Das Erste HD, ZDF HD) in 720p50 und 1080i-Sender in 1080i50 ausgegeben. Es werden nur Auflösungen angeboten, die HD-Karte und Fernseher (per EDID) unterstützen; bei Bedarf fest auf 1080i50, 720p50 oder 576p50 sowie auf Dolby Digital umstellen.</li>
         <li><strong>Empfang prüfen:</strong> Jeder erkannte Kabel-Tuner wird automatisch auf Empfangssignal geprüft. Zeigt ein angeschlossener Tuner „Kein Signal“, Antennenkabel prüfen und <span class="dot dot-y"></span>Gelb (<em>Erneut prüfen</em>) drücken.</li>
         <li><strong>Sendersuche:</strong> Mit <span class="key">OK</span> starten. Die Box findet automatisch das Kabelnetz (NIT) bzw. durchsucht alle Kabelfrequenzen, trennt <strong>Fernsehen</strong> und <strong>Radio</strong>, kennzeichnet verschlüsselte Sender und ordnet bekannte deutsche Programme nach vorn.</li>
         <li><strong>Netzwerk &amp; Handy:</strong> Zeigt Ihre Heimnetz-Adresse (z. B. <code>http://&lt;Box-IP&gt;:8089/tv</code>) sowie einen <strong>QR-Code</strong> und 6-stelligen Kopplungscode fürs Smartphone.</li>
@@ -348,7 +348,7 @@
       <h2><span class="num">6</span> Wenn etwas nicht geht</h2>
       <dl class="trouble">
         <dt>Kein Bild oder schwarzer Bildschirm nach dem Einschalten</dt>
-        <dd>Warten Sie ca. 30 Sekunden ab (die HD-Karte startet mit) und prüfen Sie am Fernseher den gewählten HDMI-Eingang. Prüfen Sie bei Bedarf die Auflösung unter <span class="key">Menü</span> → <strong>Einstellungen</strong> → <strong>Ersteinrichtung</strong> (Schritt 2: <em>720p50</em>).</dd>
+        <dd>Warten Sie ca. 30 Sekunden ab (die HD-Karte startet mit) und prüfen Sie am Fernseher den gewählten HDMI-Eingang. Prüfen Sie bei Bedarf die Auflösung unter <span class="key">Menü</span> → <strong>Einstellungen</strong> → <strong>Plugins</strong> → <strong>avgsetup</strong> → <strong>Bildformat &amp; HDMI-Auflösung</strong> (Vorgabe: <em>Automatisch (wie gesendet)</em>; feste Auswahl je nach Fernseher z. B. <em>1080i50</em> oder <em>720p50</em>). Sender in <strong>HEVC/H.265</strong> (z. B. UHD) werden von der HD-Karte nicht dekodiert und direkt gemeldet; im Heimnetz lassen sie sich per Stream (<code>/tv.m3u</code>) an geeignete Geräte wiedergeben.</dd>
 
         <dt>„Kanal nicht verfügbar“ oder fehlende Sender nach Umzug / Netzwechsel</dt>
         <dd>Antennenkabel fest einstecken und neue Suche starten: <span class="key">Menü</span> → <strong>Sendersuche</strong> (läuft im laufenden Betrieb, ohne Neustart). Verschlüsselte Sender sind mit Schloss/<em>Verschl.</em> gekennzeichnet und benötigen ein passendes CI-Modul mit Smartcard.</dd>

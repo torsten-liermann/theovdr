@@ -25,6 +25,8 @@
 #define WAKE_OP_SET_DELAY  2
 #define WAKE_OP_CLEAR      3
 #define WAKE_OP_DARK       4
+#define WAKE_OP_WDT_STATUS 5
+#define WAKE_OP_WDT_DISARM 6
 
 #define WAKE_RC_OK         0
 #define WAKE_RC_NO_AVR     1
@@ -36,6 +38,7 @@
 
 typedef int (*wake_reconnect_fn)(void *cb_ctx);
 typedef void (*wake_dark_fn)(void *cb_ctx, int dark);
+typedef void (*wake_wdt_fn)(void *cb_ctx, int disarm, uint32_t *out_flags, uint32_t *out_timeout, uint32_t *out_triggers);
 
 struct wake_server {
     int listen_fd;
@@ -94,6 +97,7 @@ static inline void wake_srv_close(struct wake_server *w)
 static inline void wake_handle_client(int c, struct avr_link *avr,
                                       wake_reconnect_fn reconnect_cb,
                                       wake_dark_fn dark_cb,
+                                      wake_wdt_fn wdt_cb,
                                       void *cb_ctx)
 {
     uint8_t req[WAKE_PKT_LEN];
@@ -118,6 +122,18 @@ static inline void wake_handle_client(int c, struct avr_link *avr,
             dark_cb(cb_ctx, arg0 != 0);
         rep[2] = WAKE_RC_OK;
         store_be32(rep + 4, arg0 != 0 ? 1U : 0U);
+        (void)send(c, rep, sizeof(rep), MSG_NOSIGNAL);
+        return;
+    }
+
+    if (op == WAKE_OP_WDT_STATUS || op == WAKE_OP_WDT_DISARM) {
+        uint32_t wflags = 0, wto = 0, wtrig = 0;
+        if (wdt_cb)
+            wdt_cb(cb_ctx, op == WAKE_OP_WDT_DISARM ? 1 : 0, &wflags, &wto, &wtrig);
+        rep[2] = WAKE_RC_OK;
+        store_be32(rep + 4, wflags);
+        store_be32(rep + 8, wto);
+        store_be32(rep + 12, wtrig);
         (void)send(c, rep, sizeof(rep), MSG_NOSIGNAL);
         return;
     }
@@ -203,6 +219,7 @@ static inline void wake_handle_client(int c, struct avr_link *avr,
 static inline void wake_srv_accept(struct wake_server *w, struct avr_link *avr,
                                    wake_reconnect_fn reconnect_cb,
                                    wake_dark_fn dark_cb,
+                                   wake_wdt_fn wdt_cb,
                                    void *cb_ctx)
 {
     if (w->listen_fd < 0)
@@ -216,7 +233,7 @@ static inline void wake_srv_accept(struct wake_server *w, struct avr_link *avr,
         if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cred, &clen) == 0 &&
             clen == sizeof(cred) &&
             (cred.uid == 0 || cred.uid == geteuid())) {
-            wake_handle_client(c, avr, reconnect_cb, dark_cb, cb_ctx);
+            wake_handle_client(c, avr, reconnect_cb, dark_cb, wdt_cb, cb_ctx);
         }
         close(c);
     }

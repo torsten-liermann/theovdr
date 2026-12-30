@@ -302,6 +302,7 @@ bool cSkinAvgDisplayMenu::SetItemChannel(const cChannel *Channel, int Index, boo
         r.chProvider = Channel->Provider();
     if (!r.chGroupSep) {
         r.chEncrypted = (Channel->Ca() >= CA_ENCRYPTED_MIN);
+        r.chHevc = (Channel->Vpid() != 0 && Channel->Vtype() == 0x24);
         r.chRadio = (!Channel->Vpid() && (Channel->Apid(0) || Channel->Dpid(0)));
         r.chLive = (Channel->Number() == cDevice::CurrentChannel());
         /* Safe lock order: VDR holds LOCK_CHANNELS_READ, locking Schedules read is allowed. */
@@ -1115,6 +1116,14 @@ void cSkinAvgDisplayMenu::DrawRowChannel(cPixmap *pm, const RowData &r, int rx, 
     if (r.chEncrypted) {
         rightEdge -= 14;
         Shapes().DrawIcon(pm, IconKind::Lock, rightEdge, ry + (rh - 14) / 2, soft, bg);
+        rightEdge -= 6;
+    }
+    if (r.chHevc) {
+        int pw = Fonts().tinyBold->Width("HEVC") + 10;
+        rightEdge -= pw;
+        tColor pBg = r.current ? ThemeColor(clrTextActive) : 0xFF4D3B10;
+        tColor pFg = r.current ? ThemeColor(clrHighlight) : 0xFFFFF8E1;
+        DrawPill(pm, rightEdge, ry + (rh - 18) / 2, 18, "HEVC", pFg, pBg, bg, Fonts().tinyBold);
         rightEdge -= 6;
     }
     if (r.chRadio) {

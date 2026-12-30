@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -127,5 +128,87 @@ func TestDiagnosticReportHasNoPersonalDataAndIncludesLogread(t *testing.T) {
 		if strings.Contains(out, bad) {
 			t.Fatalf("diagnostic report leaked %q: %s", bad, out)
 		}
+	}
+}
+
+func TestConsoleFormattingUmlautsWidthAndWording4a(t *testing.T) {
+	if got := formatAufnahmen(0); got != "keine Aufnahmen" {
+		t.Fatalf("formatAufnahmen(0) = %q", got)
+	}
+	if got := formatAufnahmen(1); got != "1 Aufnahme" {
+		t.Fatalf("formatAufnahmen(1) = %q", got)
+	}
+	if got := formatAufnahmen(4); got != "4 Aufnahmen" {
+		t.Fatalf("formatAufnahmen(4) = %q", got)
+	}
+
+	rep := SystemReport{
+		ProductName:    "TestVDR",
+		ProductVersion: "1.0.5",
+		Hardware: HardwareInfo{
+			MainboardName:   "Kontron KT690/mITX (ReelBox Avantgarde II, AMD RS690)",
+			TestedReference: true,
+		},
+		ActiveFirmware: &FirmwareCandidate{
+			SourceDesc: "/dev/sda1:/BOOT/KARTE.BIN",
+			SHA256:     "5b1fc8899281741f5e3b9e316d13019726dfbd3669403b892f079ceb8e8a48c0",
+		},
+		InternalDisks: []DiskInspection{{
+			Device:          "/dev/sda",
+			Model:           "WDC WD3200AAJS",
+			SizeBytes:       320 * 1000 * 1000 * 1000,
+			DetectedOS:      "installiert",
+			DetectedOSLabel: "TestVDR (bereits installiert)",
+			RecordingCount:  4,
+		}},
+	}
+	prodName = "TestVDR"
+	prodVersion = "1.0.5"
+	prodSubtitle = "VDR für die ReelBox Avantgarde II"
+
+	scr := buildMainMenuScreen(rep)
+	rendered := formatConsoleScreen(scr)
+	ansiRe := regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+	plain := ansiRe.ReplaceAllString(rendered, "")
+
+	for i, ln := range strings.Split(plain, "\n") {
+		if w := len([]rune(ln)); w > consoleMaxCols {
+			t.Fatalf("line %d exceeds %d cols (%d): %q", i+1, consoleMaxCols, w, ln)
+		}
+	}
+	for _, forbidden := range []string{
+		"–", "—", "„", "“",
+		"Aufnahme(n)",
+		"Startmenue", "GEPRUEFT", "geaendert", "unveraendert", "Zurueck",
+		"A/B-Installation", "Doppelbestaetigung", "Doppelbestätigung",
+	} {
+		if strings.Contains(plain, forbidden) {
+			t.Fatalf("rendered USB screen contains forbidden token %q:\n%s", forbidden, plain)
+		}
+	}
+	for _, required := range []string{"USB-Startmenü", "GEPRÜFT", "4 Aufnahmen", "geändert", "unverändert", "Zurück"} {
+		if !strings.Contains(plain, required) {
+			t.Fatalf("rendered USB screen missing required text %q:\n%s", required, plain)
+		}
+	}
+}
+
+func TestInitUsbStripsCIDRAndClearsScreen4b(t *testing.T) {
+	raw, err := os.ReadFile("../init-usb")
+	if err != nil {
+		t.Fatalf("cannot read ../init-usb: %v", err)
+	}
+	txt := string(raw)
+	if !strings.Contains(txt, "startet, bitte warten") {
+		t.Fatal("init-usb missing immediate boot progress banner")
+	}
+	if strings.Contains(txt, `http://%s:8089/tv' "$(cat /run/avg.address)"`) {
+		t.Fatal("init-usb still passes raw CIDR from /run/avg.address into URL")
+	}
+	if !strings.Contains(txt, `lan_ip=${lan_cidr%%/*}`) {
+		t.Fatal("init-usb missing CIDR mask stripping for /run/avg.address")
+	}
+	if !strings.Contains(txt, "Ersteinrichtung") || !strings.Contains(txt, "Sendersuche") || !strings.Contains(txt, "Gelb") {
+		t.Fatal("init-usb live message missing TV continuation instructions")
 	}
 }

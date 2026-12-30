@@ -3,8 +3,30 @@
   "stand": "2026-12-29",
   "kanal": "stabil",
   "hinweis": "Oeffentliche Software-Releases enthalten niemals die proprietaere HD-Karten-Firmware karte.bin. Aktualisierungen uebernehmen die vorhandene karte.bin von der Box und bringen den zugehoerigen GPL-Quelltext-Tarball im selben Release mit.",
-  "aktuell": "1.0.4",
+  "aktuell": "1.0.6",
   "versionen": [
+    {
+      "version": "1.0.6",
+      "datum": "2026-12-29",
+      "aenderungen": [
+        "Ein Besitzer der HD-Karte (hdshmlib_pci.c, ehd-ctl Patch 03, reelbox Patch 16, vdr-run, vdr-shutdown, avg-dark-wake, avgphone): solange VDR laeuft, steuert nur VDR die Karte (externe ehd-ctl-Steuerbefehle verweigert rc=12, referenzgezaehlte BAR1-Sperre, exklusive PVCI-I2C-Sperre, Dunkelbetrieb ueber SVDRP BLANK 1|0, Web-Moduswechsel strikt nach VDR-Ende)",
+        "Automatische HDMI-Aufloesung (Automatisch wie gesendet) & EDID-Abgleich ueber SiI9030/9253 (reelbox Patch 15+16): 720p50/1080i50/SD->720p50 mit voller hdplayer-Synchronisation ohne Waechterrennen, geschuetztem Timeshift-Standbild (pmStill) und verlustfreiem Wiedergabebeginn ohne 8-s-Wartezeit; Bestandsboxen erhalten ein einmaliges Angebot",
+        "Optionaler AVR-Hardwarewaechter im Frontpanel (avgpanel, standardmaessig AUS): belegtes Protokoll 0xa5 0x0a 0x42 0x7a <sek> (1..254 s, Entwaffnen 0xa5 0x0a 0x00 0x00 0x00), nur gesundes System stellt nach (Aufnahmen geschuetzt), sicher aus bei Ausschalten/Neustart/Update/USB, dauerhafte 3/h-Neustartschleifen-Sperre, nur per /aufnahme/vdr/avr-waechter.aktiv einschaltbar",
+        "HEVC/H.265-Erkennung (Streamtyp 36), Warmstart-Lebensprobe nach hartem Neustart, Bildparameter-Tabelle (tab2/tab4), ueberarbeitetes USB-Startmenue samt Live-Meldung sowie CDN-Zwischenspeicher-Schutz fuer raw.githubusercontent.com"
+      ],
+      "abbild": {
+        "url": "https://github.com/torsten-liermann/theovdr/releases/download/v1.0.6/theovdr-1.0.6-public.zst",
+        "sig_url": "https://github.com/torsten-liermann/theovdr/releases/download/v1.0.6/theovdr-1.0.6-public.zst.sig",
+        "sha256": "b2f6efa3646dd7918fd1fe049adb5fe157f7cd1d71bb2d58d9e6833ac83a3473",
+        "groesse_bytes": 24867108,
+        "enthaelt_karte_bin": false
+      },
+      "quellen_gpl": {
+        "url": "https://github.com/torsten-liermann/theovdr/releases/download/v1.0.6/theovdr-1.0.6-quellen.tar.xz",
+        "sha256": "34294fdfaa4e752210308d4613e7750bc09fd82e3782ccf14e2ec64d5ba27cb7",
+        "groesse_bytes": 5913464
+      }
+    },
     {
       "version": "1.0.4",
       "datum": "2026-12-29",

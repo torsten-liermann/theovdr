@@ -85,13 +85,29 @@ void hdshm_unmap_fb(void *ptr, size_t map_len);
 int ehd_reset_timeout_ms(const char *stage);
 
 /* Shared/exclusive BAR1 mapping coordination between VDR plugin and ehd-ctl reset.
- * Clients holding BAR1 mappings call hdshm_bar1_use_lock(1) and release via (0)
- * after unmapping everything. Hardware resets call hdshm_bar1_reset_lock_acquire()
- * to refuse resetting PCI/BAR1 while any client still holds mappings.
+ * Reference-counted per process so nested helpers (e.g. EDID/FB mapping) never
+ * drop the outer BAR1 shared lock. Hardware resets call hdshm_bar1_reset_lock_acquire()
+ * to refuse resetting PCI/BAR1 while any client (in-process or external) still holds mappings.
  */
 int hdshm_bar1_use_lock(int acquire);
+int hdshm_bar1_use_refcount(void);
 int hdshm_bar1_reset_lock_acquire(int *fd_out);
 void hdshm_bar1_reset_lock_release(int fd);
+
+/* Single Card Owner coordination ("EIN BESITZER DER KARTE"):
+ * - While VDR runs (holding VDR_LOCK_FILE or the exclusive card owner lock),
+ *   ONLY VDR may reset, reload, switch, blank/unblank, stop, or read I2C/EDID.
+ * - VDR passes its held owner lock FD to its own Stage-3 child via EHD_OWNER_FD
+ *   (verified by inode + OFD lock identity) while BAR1 mappings are fully unmapped.
+ */
+int hdshm_card_owner_acquire(int *fd_out);
+void hdshm_card_owner_release(int fd);
+int hdshm_card_owner_verify_handoff(int *fd_out);
+int hdshm_vdr_is_running(void);
+
+/* Exclusive PVCI-I2C / SiI9030 MDDC lock (<lockfile>.i2c). */
+int hdshm_i2c_lock_acquire(int *fd_out, int timeout_ms);
+void hdshm_i2c_lock_release(int fd);
 
 #ifdef __cplusplus
 }

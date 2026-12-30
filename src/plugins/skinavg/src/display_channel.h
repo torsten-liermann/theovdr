@@ -30,6 +30,7 @@ class cSkinAvgDisplayChannel : public cSkinDisplayChannel {
     bool hasSubtitles_ = false;
     bool hasTeletext_ = false;
     bool isHDHint_ = false;
+    bool isHevc_ = false;
     bool hasVideoPid_ = true;
 
     std::string curTitle_;

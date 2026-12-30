@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include "avr_proto.h"
+#include "avr_watchdog.h"
 #include "key_decode.h"
 #include "lirc_srv.h"
 #include "record_led.h"
@@ -51,6 +52,7 @@ struct panel_ctx {
     struct lirc_server lirc;
     struct wake_server wake;
     struct record_led rec;
+    struct avr_wdt_state wdt;
     const char *device;
     const char *run_dir;
     char dark_flag_path[300];
@@ -113,6 +115,28 @@ static void apply_dark_standby(struct panel_ctx *ctx, int dark)
 static void on_dark_cb(void *vctx, int dark)
 {
     apply_dark_standby((struct panel_ctx *)vctx, dark);
+}
+
+static void on_wdt_cb(void *vctx, int disarm, uint32_t *out_flags, uint32_t *out_timeout, uint32_t *out_triggers)
+{
+    struct panel_ctx *ctx = (struct panel_ctx *)vctx;
+    if (disarm) {
+        ctx->wdt.disarmed_by_ctl = 1;
+        ctx->wdt.enabled = 0;
+        (void)avr_wdt_force_disarm_now(&ctx->wdt, &ctx->avr, "ctl-disarm");
+    }
+    if (out_flags) {
+        uint32_t f = 0;
+        if (ctx->wdt.enabled) f |= 1U;
+        if (ctx->wdt.armed) f |= 2U;
+        if (ctx->wdt.loop_locked) f |= 4U;
+        if (ctx->wdt.force_disabled || ctx->wdt.disarmed_by_ctl) f |= 8U;
+        *out_flags = f;
+    }
+    if (out_timeout)
+        *out_timeout = ctx->wdt.timeout_sec;
+    if (out_triggers)
+        *out_triggers = (uint32_t)(ctx->wdt.triggers_1h >= 0 ? ctx->wdt.triggers_1h : 0);
 }
 
 static void on_decoded_key(void *vctx, const char *lirc_name, const char *vdr_key,
@@ -235,6 +259,27 @@ static int run_ctl_mode(const char *sock_path, const char *cmd, const char *arg)
             return 1;
         }
         printf("dark=%u\n", load_be32(rep + 4));
+        return 0;
+    }
+    if (strcmp(cmd, "wdt-status") == 0) {
+        rc = wake_ctl_exchange(sock_path, WAKE_OP_WDT_STATUS, 0, rep);
+        if (rc != WAKE_RC_OK) {
+            printf("wdt=error rc=%d\n", rc);
+            return 1;
+        }
+        uint32_t fl = load_be32(rep + 4);
+        printf("enabled=%u armed=%u locked=%u disarmed=%u timeout=%u triggers_1h=%u wake_reason=%u\n",
+               (fl & 1U) ? 1U : 0U, (fl & 2U) ? 1U : 0U, (fl & 4U) ? 1U : 0U, (fl & 8U) ? 1U : 0U,
+               load_be32(rep + 8), load_be32(rep + 12), (unsigned)rep[3]);
+        return 0;
+    }
+    if (strcmp(cmd, "disarm-watchdog") == 0) {
+        rc = wake_ctl_exchange(sock_path, WAKE_OP_WDT_DISARM, 0, rep);
+        if (rc != WAKE_RC_OK) {
+            printf("wdt=error rc=%d\n", rc);
+            return 1;
+        }
+        printf("wdt=disarmed armed=%u\n", (load_be32(rep + 4) & 2U) ? 1U : 0U);
         return 0;
     }
     fprintf(stderr, "avgpanel: unbekannter Steuerbefehl '%s'\n", cmd);
@@ -379,6 +424,11 @@ static int avr_try_connect(struct panel_ctx *ctx, int is_boot)
         return 0;
     }
     printf("Standby: LCD Helligkeit=0 ACK=%d\n", lcd_ok == 1 ? 1 : 0);
+
+    if (avr_wdt_on_avr_connect(&ctx->wdt, &ctx->avr) < 0) {
+        avr_go_offline(ctx, "UART getrennt bei AVR-Waechter-Init");
+        return 0;
+    }
     return 1;
 }
 
@@ -391,6 +441,7 @@ static void avr_shutdown_sequence(struct panel_ctx *ctx)
 {
     if (!ctx->avr.online)
         return;
+    (void)avr_wdt_force_disarm_now(&ctx->wdt, &ctx->avr, "panel-ende");
     (void)avr_set_keylight(&ctx->avr, 0);
     int st_ok = avr_set_standby_off(&ctx->avr);
     printf("Standby: LED=aus ACK=%d\n", st_ok == 1 ? 1 : 0);
@@ -410,8 +461,9 @@ static void usage(void)
 {
     fprintf(stderr,
             "Aufruf:\n"
-            "  avgpanel [--device /dev/ttyS1] [--run-dir /run/avgpanel] [--done-file PFAD] [--retry-ms MS] [--verbose]\n"
-            "  avgpanel [--ctl-sock /run/avgpanel/wecker] --status | --set-wakeup SEK | --clear-wakeup | --dark-standby 0|1\n");
+            "  avgpanel [--device /dev/ttyS1] [--run-dir /run/avgpanel] [--done-file PFAD] [--retry-ms MS]\n"
+            "           [--no-avr-watchdog] [--wdt-enable-file PFAD] [--wdt-state-file PFAD] [--wdt-timeout SEK] [--wdt-allow-ram] [--verbose]\n"
+            "  avgpanel [--ctl-sock /run/avgpanel/wecker] --status | --set-wakeup SEK | --clear-wakeup | --dark-standby 0|1 | --wdt-status | --disarm-watchdog\n");
 }
 
 int main(int argc, char **argv)
@@ -424,6 +476,15 @@ int main(int argc, char **argv)
     const char *ctl_sock = "/run/avgpanel/wecker";
     const char *ctl_cmd = NULL;
     const char *ctl_arg = NULL;
+    const char *wdt_enable_file = NULL;
+    const char *wdt_state_file = NULL;
+    const char *wdt_main_beat = NULL;
+    const char *wdt_rec_beat = NULL;
+    const char *wdt_shutdown_flag = NULL;
+    const char *wdt_ota_flag = NULL;
+    int wdt_force_disabled = 0;
+    int wdt_allow_ram = 0;
+    unsigned int wdt_timeout = 0;
     long retry_ms = AVR_RECONNECT_INTERVAL_MS;
     int verbose = 0;
 
@@ -437,6 +498,25 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--retry-ms") == 0 && i + 1 < argc) {
             long v = strtol(argv[++i], NULL, 10);
             if (v >= 200 && v <= 60000) retry_ms = v;
+        } else if (strcmp(argv[i], "--no-avr-watchdog") == 0) {
+            wdt_force_disabled = 1;
+        } else if (strcmp(argv[i], "--wdt-allow-ram") == 0) {
+            wdt_allow_ram = 1;
+        } else if (strcmp(argv[i], "--wdt-enable-file") == 0 && i + 1 < argc) {
+            wdt_enable_file = argv[++i];
+        } else if (strcmp(argv[i], "--wdt-state-file") == 0 && i + 1 < argc) {
+            wdt_state_file = argv[++i];
+        } else if (strcmp(argv[i], "--wdt-main-beat") == 0 && i + 1 < argc) {
+            wdt_main_beat = argv[++i];
+        } else if (strcmp(argv[i], "--wdt-rec-beat") == 0 && i + 1 < argc) {
+            wdt_rec_beat = argv[++i];
+        } else if (strcmp(argv[i], "--wdt-shutdown-flag") == 0 && i + 1 < argc) {
+            wdt_shutdown_flag = argv[++i];
+        } else if (strcmp(argv[i], "--wdt-ota-flag") == 0 && i + 1 < argc) {
+            wdt_ota_flag = argv[++i];
+        } else if (strcmp(argv[i], "--wdt-timeout") == 0 && i + 1 < argc) {
+            unsigned long v = strtoul(argv[++i], NULL, 10);
+            if (v >= 5 && v <= 240) wdt_timeout = (unsigned int)v;
         } else if (strcmp(argv[i], "--ctl-sock") == 0 && i + 1 < argc) {
             ctl_sock = argv[++i];
         } else if (strcmp(argv[i], "--status") == 0) {
@@ -449,6 +529,10 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--dark-standby") == 0 && i + 1 < argc) {
             ctl_cmd = "dark-standby";
             ctl_arg = argv[++i];
+        } else if (strcmp(argv[i], "--wdt-status") == 0) {
+            ctl_cmd = "wdt-status";
+        } else if (strcmp(argv[i], "--disarm-watchdog") == 0) {
+            ctl_cmd = "disarm-watchdog";
         } else if (strcmp(argv[i], "--verbose") == 0 || strcmp(argv[i], "-v") == 0) {
             verbose = 1;
         } else {
@@ -501,6 +585,22 @@ int main(int argc, char **argv)
     ctx.avr.unsolicited_ctx = &ctx;
     key_decoder_init(&ctx.dec);
     record_led_init(&ctx.rec, run_dir);
+    avr_wdt_init(&ctx.wdt, run_dir);
+    ctx.wdt.force_disabled = wdt_force_disabled;
+    ctx.wdt.allow_ram_mode = wdt_allow_ram;
+    ctx.wdt.timeout_override = wdt_timeout;
+    if (wdt_enable_file)
+        snprintf(ctx.wdt.enable_file, sizeof(ctx.wdt.enable_file), "%s", wdt_enable_file);
+    if (wdt_state_file)
+        snprintf(ctx.wdt.history_file, sizeof(ctx.wdt.history_file), "%s", wdt_state_file);
+    if (wdt_main_beat)
+        snprintf(ctx.wdt.main_beat_file, sizeof(ctx.wdt.main_beat_file), "%s", wdt_main_beat);
+    if (wdt_rec_beat)
+        snprintf(ctx.wdt.rec_beat_file, sizeof(ctx.wdt.rec_beat_file), "%s", wdt_rec_beat);
+    if (wdt_shutdown_flag)
+        snprintf(ctx.wdt.shutdown_flag_file, sizeof(ctx.wdt.shutdown_flag_file), "%s", wdt_shutdown_flag);
+    if (wdt_ota_flag)
+        snprintf(ctx.wdt.ota_flag_file, sizeof(ctx.wdt.ota_flag_file), "%s", wdt_ota_flag);
 
     if (lirc_srv_open(&ctx.lirc, lirc_path) != 0) {
         fprintf(stderr, "avgpanel: LIRC-Socket %s fehlgeschlagen (%s)\n", lirc_path, strerror(errno));
@@ -594,7 +694,7 @@ int main(int argc, char **argv)
                 } else if (map_kind[i] == 2 && (rev & POLLIN)) {
                     lirc_srv_accept(&ctx.lirc);
                 } else if (map_kind[i] == 3 && (rev & POLLIN)) {
-                    wake_srv_accept(&ctx.wake, &ctx.avr, on_reconnect_cb, on_dark_cb, &ctx);
+                    wake_srv_accept(&ctx.wake, &ctx.avr, on_reconnect_cb, on_dark_cb, on_wdt_cb, &ctx);
                 } else if (map_kind[i] == 4) {
                     lirc_srv_check_client(&ctx.lirc, map_idx[i]);
                 }
@@ -602,8 +702,11 @@ int main(int argc, char **argv)
         }
 
         if (ctx.avr.online) {
-            if (record_led_tick(&ctx.rec, &ctx.avr, mono_ms()) < 0)
+            long now = mono_ms();
+            if (record_led_tick(&ctx.rec, &ctx.avr, now) < 0)
                 avr_go_offline(&ctx, "UART-Schreibfehler bei Record-LED");
+            else if (avr_wdt_tick(&ctx.wdt, &ctx.avr, now) < 0)
+                avr_go_offline(&ctx, "UART-Schreibfehler bei AVR-Waechter");
         } else {
             long now = mono_ms();
             if (now - last_probe_ms >= retry_ms) {

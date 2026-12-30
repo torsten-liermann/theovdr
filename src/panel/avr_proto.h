@@ -384,4 +384,32 @@ static inline int avr_write_alarm(struct avr_link *a, uint32_t target)
     return (verify == target) ? 1 : 0;
 }
 
+/* AVR hardware watchdog protocol (verified against reelbox-control/frontpanel_rs232.c:152-162,
+ * reelfpctl/README, and AVR 01.20 firmware disassembly panel.S 0x7b2..0x7ec, 0xb58..0xb86, 0x114e):
+ *   Arm/refresh: 0xa5 0x0a 0x42 0x7a <sec>  with 1 <= sec <= 254 (0x01..0xfe), ACK: 0x5a 0x0a.
+ *                Unit is 1 s (1 Hz ISR). sec==0 triggers IMMEDIATE reset; sec==0xff never decrements.
+ *   Disarm:      0xa5 0x0a 0x00 0x00 0x00   clears mode flag (0x0061=0) AND counter (0x0128=0xff),
+ *                ACK: 0x5a 0x0a.
+ */
+#define AVR_WDT_PROTO_MAX_SEC 254U
+#define AVR_WDT_DEFAULT_SEC   180U
+
+static inline int avr_watchdog_arm(struct avr_link *a, unsigned int seconds)
+{
+    if (seconds < 1U || seconds > AVR_WDT_PROTO_MAX_SEC)
+        return 0;
+    uint8_t cmd[5] = { 0xa5, 0x0a, 0x42, 0x7a, (uint8_t)seconds };
+    if (avr_write(a, cmd, sizeof(cmd)) != 0)
+        return -1;
+    return avr_await_reply(a, 0x0a, AVR_REPLY_TIMEOUT_MS, NULL);
+}
+
+static inline int avr_watchdog_disarm(struct avr_link *a)
+{
+    static const uint8_t cmd[5] = { 0xa5, 0x0a, 0x00, 0x00, 0x00 };
+    if (avr_write(a, cmd, sizeof(cmd)) != 0)
+        return -1;
+    return avr_await_reply(a, 0x0a, AVR_REPLY_TIMEOUT_MS, NULL);
+}
+
 #endif /* AVGPANEL_AVR_PROTO_H */

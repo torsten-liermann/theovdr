@@ -71,9 +71,14 @@ case "$free_slot" in
 esac
 
 mkdir -p "$MNT"
+: >/run/avg.ota_active 2>/dev/null || :
+if [ -x /usr/bin/avgpanel ] && [ -S /run/avgpanel/wecker ]; then
+    timeout 2 /usr/bin/avgpanel --ctl-sock /run/avgpanel/wecker --disarm-watchdog >/dev/null 2>&1 || :
+fi
 cleanup() {
     rc=$?
     clean_rc=0
+    rm -f /run/avg.ota_active 2>/dev/null || :
     if grep -q " $MNT " /proc/mounts 2>/dev/null; then
         if ! umount "$MNT"; then
             echo "FEHLER: umount $MNT fehlgeschlagen" >&2

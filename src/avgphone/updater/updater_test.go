@@ -414,4 +414,12 @@ func TestUpdaterCheckStateRequiresSignedVerification(t *testing.T) {
 	if h := checkHintForError(`Signatur-Abruf: Get "https://x/manifest.json.sig": dial tcp 10.0.2.2:443: connect: connection refused`); strings.Contains(h, "Signatur") {
 		t.Fatalf("network error misclassified as signature error: %q", h)
 	}
+
+	// 7. CDN cache skew (wird_wiederholt) -> CheckState == "pending" (NEVER "error" on TV!)
+	_ = os.WriteFile(filepath.Join(runtimeDir, "last-check.json"),
+		[]byte(`{"last_check_unix":1767011000,"last_success_unix":1767010000,"cache_skew_since_unix":1767011000,"last_result":"wird_wiederholt"}`), 0o644)
+	info = mgr.Check(context.Background())
+	if info.CheckState != "pending" || info.CheckError != "" || info.FailedSince != "" {
+		t.Fatalf("CDN cache skew must report pending without error, got %+v", info)
+	}
 }

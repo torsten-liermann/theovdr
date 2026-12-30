@@ -16,6 +16,7 @@ type Channel struct {
 	Group    string `json:"group"`
 	Favorite bool   `json:"favorite"`
 	Radio    bool   `json:"radio"`
+	Hevc     bool   `json:"hevc,omitempty"`
 	Raw      string `json:"-"`
 }
 
@@ -77,6 +78,7 @@ func ParseChannels(lines []string) ([]Channel, []string) {
 		}
 		vpid := fields[5]
 		radio := vpid == "" || vpid == "0" || strings.HasPrefix(vpid, "0=")
+		hevc := !radio && strings.HasSuffix(vpid, "=36")
 		group := currentGroup
 		if group == "" {
 			if radio {
@@ -95,6 +97,7 @@ func ParseChannels(lines []string) ([]Channel, []string) {
 			Group:    group,
 			Favorite: fav,
 			Radio:    radio,
+			Hevc:     hevc,
 			Raw:      raw,
 		})
 	}

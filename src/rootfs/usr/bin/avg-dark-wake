@@ -15,9 +15,16 @@ if [ -r /run/mock_ehd.env ]; then
     . /run/mock_ehd.env
 fi
 
-if [ -x "$EHD_CTL_BIN" ]; then
-    timeout 3 "$EHD_CTL_BIN" hell >/dev/null 2>&1 || :
-fi
+SVDRP_PORT=${VDR_SVDRP_PORT:-26419}
+blank_rep=$(printf 'PLUG reelbox BLANK 0\r\nQUIT\r\n' | timeout 5 nc -w 4 127.0.0.1 "$SVDRP_PORT" 2>/dev/null | tr -d '\r' || :)
+case "$blank_rep" in
+    *900*|*250*blank*) ;;
+    *)
+        if [ -x "$EHD_CTL_BIN" ]; then
+            timeout 3 "$EHD_CTL_BIN" hell >/dev/null 2>&1 || :
+        fi
+        ;;
+esac
 
 if [ -f "$MUTED_FILE" ]; then
     rm -f "$MUTED_FILE" 2>/dev/null || :

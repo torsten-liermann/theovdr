@@ -40,6 +40,7 @@ void cSkinAvgDisplayChannel::SetChannel(const cChannel *Channel, int Number)
     bool newHasSubtitles = false;
     bool newHasTeletext = false;
     bool newIsHDHint = false;
+    bool newIsHevc = false;
     bool newHasVideoPid = false;
 
     if (Channel) {
@@ -57,6 +58,7 @@ void cSkinAvgDisplayChannel::SetChannel(const cChannel *Channel, int Number)
             newHasTeletext = (Channel->Tpid() != 0);
             int vt = Channel->Vtype();
             const char *nm = Channel->Name() ? Channel->Name() : "";
+            newIsHevc = (newHasVideoPid && vt == 36);
             newIsHDHint = (vt == 27 || vt == 36 || strstr(nm, "HD") != nullptr || strstr(nm, "UHD") != nullptr);
         }
         newChanName = Channel->Name() ? Channel->Name() : "";
@@ -72,7 +74,7 @@ void cSkinAvgDisplayChannel::SetChannel(const cChannel *Channel, int Number)
         isNumberEntry_ != newIsNumberEntry || isGroupSep_ != newIsGroupSep || hasChannel_ != newHasChannel ||
         isRadio_ != newIsRadio || isEncrypted_ != newIsEncrypted || hasDolby_ != newHasDolby ||
         hasDualAudio_ != newHasDualAudio || hasSubtitles_ != newHasSubtitles ||
-        hasTeletext_ != newHasTeletext || isHDHint_ != newIsHDHint || hasVideoPid_ != newHasVideoPid) {
+        hasTeletext_ != newHasTeletext || isHDHint_ != newIsHDHint || isHevc_ != newIsHevc || hasVideoPid_ != newHasVideoPid) {
         chanNumberVal_ = newChanNumberVal;
         chanNum_ = std::move(newChanNum);
         chanName_ = std::move(newChanName);
@@ -86,6 +88,7 @@ void cSkinAvgDisplayChannel::SetChannel(const cChannel *Channel, int Number)
         hasSubtitles_ = newHasSubtitles;
         hasTeletext_ = newHasTeletext;
         isHDHint_ = newIsHDHint;
+        isHevc_ = newIsHevc;
         hasVideoPid_ = newHasVideoPid;
         dirty_ = true;
     }
@@ -134,6 +137,8 @@ std::string cSkinAvgDisplayChannel::BuildTechLine() const
     bool isLiveChan = (chanNumberVal_ > 0 && chanNumberVal_ == cDevice::CurrentChannel());
     if (isRadio_) {
         tags.push_back("Radio");
+    } else if (isHevc_) {
+        tags.push_back("HEVC (nur Stream)");
     } else if (hasVideoPid_) {
         int vw = 0, vh = 0;
         double aspect = 0.0;

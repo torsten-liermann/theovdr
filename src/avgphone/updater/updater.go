@@ -389,7 +389,10 @@ func (m *Manager) Check(ctx context.Context) UpdateInfo {
 		info.LastCheck = ds.LastCheck
 		info.LastSuccess = ds.LastSuccess
 		info.FailedSince = ds.FailedSince
-		if ds.Verified {
+		if ds.LastResult == "wird_wiederholt" {
+			info.CheckState = "pending"
+			info.CheckHint = "Neue Daten werden gerade verteilt – Prüfung wird in Kürze automatisch wiederholt."
+		} else if ds.Verified {
 			info.CheckState = "ok"
 			info.CheckHint = ""
 		} else if ds.LastResult == "fehler" || ds.LastResult == "nicht_eingerichtet" {

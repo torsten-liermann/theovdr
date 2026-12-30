@@ -201,12 +201,20 @@ if [ "$has_timer" = "1" ] && [ "$wake_status" != "set" ]; then
     fi
     printf '1\n' >"$RUN_DIR/dark_standby" 2>/dev/null || :
     ehd_dark="skip"
-    if [ "${AVG_SKIP_EHD:-0}" != "1" ] && [ -x "$EHD_CTL_BIN" ]; then
-        if timeout 3 "$EHD_CTL_BIN" dunkel >/dev/null 2>&1; then
-            ehd_dark="ok"
-        else
-            ehd_dark="err"
-        fi
+    if [ "${AVG_SKIP_EHD:-0}" != "1" ]; then
+        blank_rep=$(printf 'PLUG reelbox BLANK 1\r\nQUIT\r\n' | timeout 4 nc -w 3 127.0.0.1 "$SVDRP_PORT" 2>/dev/null | tr -d '\r' || :)
+        case "$blank_rep" in
+            *900*|*250*blank*)
+                ehd_dark="ok"
+                ;;
+            *)
+                if [ -x "$EHD_CTL_BIN" ] && timeout 3 "$EHD_CTL_BIN" dunkel >/dev/null 2>&1; then
+                    ehd_dark="ok"
+                else
+                    ehd_dark="err"
+                fi
+                ;;
+        esac
     fi
     # Ton stumm schalten, falls noch nicht stumm
     vol_st=$(printf 'VOLU\r\nQUIT\r\n' | timeout 2 nc -w 1 127.0.0.1 26419 2>/dev/null | tr -d '\r' || :)
@@ -234,9 +242,13 @@ if [ "$has_timer" = "1" ] && [ "$wake_status" != "set" ]; then
     exit 1
 fi
 
-# 2. Ab hier echtes Herunterfahren: Shutdown-Flag setzen (avg-watchdog startet 30-s-Frist) & VDR stoppen
+# 2. Ab hier echtes Herunterfahren: Shutdown-Flag setzen (avg-watchdog startet 30-s-Frist),
+#    AVR-Hardwarewaechter sicher abschalten & VDR stoppen
 mkdir -p "$(dirname "$SHUTDOWN_FLAG")" 2>/dev/null || :
 printf '%s\n' "$SHUTDOWN_ACTION" >"${SHUTDOWN_FLAG}.tmp" 2>/dev/null && mv -f "${SHUTDOWN_FLAG}.tmp" "$SHUTDOWN_FLAG" 2>/dev/null || : >"$SHUTDOWN_FLAG"
+if [ -x "$AVGPANEL_BIN" ] && [ -S "$RUN_DIR/wecker" ]; then
+    timeout 2 "$AVGPANEL_BIN" --ctl-sock "$RUN_DIR/wecker" --disarm-watchdog >/dev/null 2>&1 || :
+fi
 
 pid_alive() {
     p=$1
@@ -322,15 +334,17 @@ if [ "$t_hw" -ge 1 ] && [ "${AVG_SKIP_HWCLOCK:-0}" != "1" ]; then
 fi
 log_msg "CMOS-UTC=$cmos_status"
 
-# 4. eHD-Karte sauber stoppen (ehd-ctl stop, ohne hd_shutdown=1)
+# 4. eHD-Karte sauber stoppen (nur wenn VDR vollstaendig beendet ist; ohne hd_shutdown=1)
 ehd_status="skip"
 t_ehd=$(rem_sec 3)
-if [ "$t_ehd" -ge 1 ] && [ "${AVG_SKIP_EHD:-0}" != "1" ] && [ -x "$EHD_CTL_BIN" ]; then
+if [ "$vdr_stopped" = "1" ] && [ "$t_ehd" -ge 1 ] && [ "${AVG_SKIP_EHD:-0}" != "1" ] && [ -x "$EHD_CTL_BIN" ]; then
     if timeout "$t_ehd" "$EHD_CTL_BIN" stop >/dev/null 2>&1; then
         ehd_status="ok"
     else
         ehd_status="err"
     fi
+elif [ "$vdr_stopped" != "1" ]; then
+    ehd_status="skipped_vdr_alive"
 fi
 log_msg "eHD-Stopp=$ehd_status"
 
